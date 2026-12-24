@@ -1,0 +1,34 @@
+namespace memlib
+
+test "reject header injection and ambiguous destinations" {
+  assert (try connect("/unused", "a\r\nX: b")).is_err()
+  assert (try connect("relative", "scout")).is_err()
+  assert (try connect("/unused", "scout")).is_ok()
+  assert (try scoped("/unused", "scout", "bad")).is_err()
+}
+
+test "ignore additional memory fields" {
+  let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"pinned\":false,\"channel_id\":null,\"subject_ids\":[],\"valid_to\":null,\"source_type\":\"inferred\",\"written_by\":\"agent\",\"recorded_at\":\"t\",\"updated_at\":\"t\",\"payload\":{\"nested\":[1,true]},\"future\":true}")?
+  assert m.content == "tea"
+}
+
+test "absent creation fields and explicit edit clearing" {
+  assert create_body(NewMemory { kind: "fact", content: "tea" }) == "{\"kind\":\"fact\",\"content\":\"tea\"}"
+  assert patch_body(Patch { valid_to: .Clear }) == "{\"valid_to\":null}"
+  assert patch_body(Patch { kind: .Some("trait") }) == "{\"kind\":\"trait\"}"
+}
+
+test "Priming carries channel, event, cache and all layer budgets" {
+  let body = prime_body(PrimeRequest {
+    event: Event { text: "orchard", kind: "routine", subject_ids: ["subject"] },
+    channel_id: .Some("channel"), standing_hash: .Some("cached"),
+    budget: .Some(Budget { cued: 0 }),
+  })
+  let cursor = std.json.Cursor.new(std.bytes.of_str(body))
+  assert cursor.field("channel_id")?.as_str()? == "channel"
+  assert cursor.field("standing_hash")?.as_str()? == "cached"
+  assert cursor.field("event")?.field("kind")?.as_str()? == "routine"
+  assert cursor.field("budget")?.field("cued")?.as_u64()? == 0
+  assert cursor.field("budget")?.field("standing")?.as_u64()? == 1500
+  assert cursor.field("budget")?.field("recent")?.as_u64()? == 500
+}

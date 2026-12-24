@@ -1,7 +1,7 @@
 namespace memlib
 
 /// A Unix socket bound to one agent. Each operation uses a fresh connection.
-pub struct Client { priv socket: str, priv agent: str, priv authorization: str }
+pub struct Client { priv socket: str, priv agent: str, priv authorization: str, priv credentials: Option<str> = .None }
 
 /// Invalid client configuration, peer or response framing.
 @derive(Copy)
@@ -15,32 +15,21 @@ pub struct Rejection { code: str, message: str }
 @derive(std.Json)
 pub struct Saved { id: str }
 
-/// The core fields returned by read, edit and recall.
+/// A memory returned by read, edit and recall.
 @derive(std.Json)
-pub struct Memory { id: str, mind: str, kind: str, content: str }
+pub struct Memory {
+  id: str, mind: str, kind: str, content: str, pinned: bool,
+  channel_id: Option<str>, subject_ids: Vec<str>, valid_to: Option<str>,
+  source_type: str, written_by: str, recorded_at: str, updated_at: str,
+  payload: Map<str, std.json.Value>,
+}
 
 /// A ranked page from the caller's mind.
 @derive(std.Json)
 pub struct Page { memories: Vec<Memory>, next: Option<str> }
 
-/// Rendered prompt text for one Priming layer.
-@derive(std.Json)
-pub struct Layer { text: str }
-
-/// Prompt layers and the decision to cite when recording a turn.
-@derive(std.Json)
-pub struct Priming { standing: Layer, cued: Layer, recent: Layer, decision_id: str }
-
 @derive(std.Json)
 struct Failure { error: Rejection }
-@derive(std.Json)
-struct NewMemory { kind: str, content: str }
-@derive(std.Json)
-struct Edit { content: str }
-@derive(std.Json)
-struct Event { text: str }
-@derive(std.Json)
-struct Prime { event: Event }
 
 /// Configure a single-owner connection without a bearer.
 pub fn connect(socket: str, agent: str) -> Client fails { Invalid } {
@@ -122,9 +111,9 @@ fn request<T: std.Json>(c: Client, method: str, path: str, body: str, expected: 
 }
 
 @derive(std.Json)
-struct Server { name: str, version: str }
+pub struct Server { name: str, version: str }
 @derive(std.Json)
-struct Capabilities { protocol: str, priming: str, server: Server, calls: Vec<str> }
+pub struct Capabilities { protocol: str, priming: str, server: Server, calls: Vec<str> }
 
 fn operation(method: str, path: str) -> str fails { Invalid } {
   let route = path.split("?")[0].clone()
@@ -152,6 +141,7 @@ pub fn Client.exchange(c: Client, method: str, path: str, body: str) -> Response
   }
   let discovery = method == "GET" && path == "/v1/capabilities" && body.is_empty()
   let call = if discovery { "" } else { operation(method, path)? }
+  let header = authorization(c)?
   let hello = send(c, "GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
   let caps = try { std.json.decode<Capabilities>(hello.body)? } catch {
     std.json.Bad { .. } => fail Rejection { code: "incompatible", message: "Invalid memory capabilities." },
@@ -163,20 +153,38 @@ pub fn Client.exchange(c: Client, method: str, path: str, body: str) -> Response
   if !caps.calls.contains(call) {
     fail Rejection { code: "unsupported", message: "Server does not advertise $call." }
   }
-  let head = "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nMemory-Agent: ${c.agent}\r\n${c.authorization}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n"
+  let head = "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nMemory-Agent: ${c.agent}\r\n${header}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n"
   send(c, "$head$body")?
+}
+
+// Bound idle time independently for each write and read, including EOF.
+fn ready(fd: std.os.Fd, events: i16) needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  let batch = std.os.poll_batch_fd(fd.borrow(), events)
+  if std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 3000)? != 1 { fail Invalid {} }
 }
 
 fn send(c: Client, wire: str) -> Response
     needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
-  let fd = std.os.unix_connect(c.socket)?
-  defer std.os.close_quiet(move fd)
   let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
+  let st = std.os.lstat(c.socket)?
+  if std.sys.stat_uid(st) != uid || (std.sys.stat_mode(st) & 0o170077) != 0o140000 {
+    fail Invalid {}
+  }
+  let fd = std.os.unix_connect_nonblocking(c.socket)?
+  defer std.os.close_quiet(move fd)
   if std.os.unix_peer(fd)?.uid() != uid { fail Invalid {} }
-  std.os.send_all(fd, std.bytes.of_str(wire))?
+  let data = std.bytes.of_str(wire)
+  let offset: u64 = 0
+  while offset < data.len() {
+    ready(fd, std.os.POLLOUT)?
+    let sent = std.os.send(fd, data[offset..data.len()])?
+    if sent == 0 { fail Invalid {} }
+    offset = offset + sent
+  }
   let bytes = std.bytes.Bytes.new()
   let chunk = [0u8; 8192]
   loop {
+    ready(fd, std.os.POLLIN)?
     let n = std.os.recv(fd, mut chunk)?
     if n == 0 { break }
     if bytes.len() + n > 8388608 { fail Invalid {} }
@@ -188,9 +196,7 @@ fn send(c: Client, wire: str) -> Response
 /// Store a memory and return its assigned UUID.
 pub fn Client.remember(c: Client, kind: str, content: str) -> Saved
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let saved = request<Saved>(c, "POST", "/v1/memories", std.json.encode(NewMemory { kind: kind.clone(), content: content.clone() }), 201)?
-  let _ = std.Uuid.parse(saved.id)?
-  saved
+  c.create(NewMemory { kind: kind.clone(), content: content.clone() })?
 }
 
 /// Read one record by UUID.
@@ -204,16 +210,44 @@ pub fn Client.read(c: Client, id: std.Uuid) -> Memory
 /// Replace only the Markdown body.
 pub fn Client.edit(c: Client, id: std.Uuid, content: str) -> Memory
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let record = request<Memory>(c, "PATCH", "/v1/memories/${id.text()}", std.json.encode(Edit { content: content.clone() }), 200)?
-  if record.id != id.text() || record.mind != c.agent { fail Invalid {} }
-  record
+  c.patch(id, Patch { content: .Some(content.clone()) })?
 }
 
 /// Search the first page in this agent's mind.
 pub fn Client.recall(c: Client, query: str) -> Page
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let path = "/v1/memories?q="
-  std.enc.push_percent(mut path, query, .Component)
+  c.list(Query { q: .Some(query.clone()) })?
+}
+
+/// Leave q absent for chronological listing. Cursors belong to the server.
+pub struct Query {
+  q: Option<str> = .None, kinds: Vec<str> = [], pinned: bool = false,
+  limit: u64 = 50, cursor: Option<str> = .None,
+}
+
+fn list_path(query: Query) -> str fails { Invalid } {
+  if query.limit < 1 || query.limit > 500 { fail Invalid {} }
+  let path = "/v1/memories?limit=${query.limit}"
+  if query.q is .Some(text) {
+    path.push("&q=")
+    std.enc.push_percent(mut path, text, .Component)
+  }
+  for kind in query.kinds {
+    path.push("&kind=")
+    std.enc.push_percent(mut path, kind, .Component)
+  }
+  if query.pinned { path.push("&pinned=true") }
+  if query.cursor is .Some(cursor) {
+    path.push("&cursor=")
+    std.enc.push_percent(mut path, cursor, .Component)
+  }
+  path
+}
+
+/// Fetch one page without retaining the results or cursor.
+pub fn Client.list(c: Client, query: Query) -> Page
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let path = list_path(query)?
   let page = request<Page>(c, "GET", path, "", 200)?
   for item in page.memories {
     let _ = std.Uuid.parse(item.id)?
@@ -225,7 +259,18 @@ pub fn Client.recall(c: Client, query: str) -> Page
 /// Ask for prompt layers for an event with default budgets.
 pub fn Client.prime(c: Client, text: str) -> Priming
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let result = request<Priming>(c, "POST", "/v1/prime", std.json.encode(Prime { event: Event { text: text.clone() } }), 200)?
-  let _ = std.Uuid.parse(result.decision_id)?
-  result
+  c.prime_with(PrimeRequest { event: Event { text: text.clone() } })?
+}
+
+/// Discover the negotiated versions and operations without sending credentials.
+pub fn Client.capabilities(c: Client) -> Capabilities
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<Capabilities>(c, "GET", "/v1/capabilities", "", 200)?
+}
+
+/// Delete one memory. A lost reply is never retried.
+pub fn Client.forget(c: Client, id: std.Uuid)
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let reply = c.exchange("DELETE", "/v1/memories/${id.text()}", "")?
+  if reply.status != 204 { fail std.json.decode<Failure>(reply.body)?.error }
 }
