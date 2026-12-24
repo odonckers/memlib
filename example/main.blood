@@ -14,6 +14,12 @@ fn run(args: Vec<str>, token: Option<str>) -> str
       let reply = c.exchange(args[3], args[4], args[5])?
       "${reply.status}\n${reply.body}"
     },
+    "capabilities" => std.json.encode(c.capabilities()?),
+    "forget" => { c.forget(std.Uuid.parse(args[3])?)?; "null" },
+    "page" => {
+      let cursor: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { .None }
+      std.json.encode(c.list(memlib.Query { q: .Some(args[3].clone()), kinds: ["fact"], limit: 1, cursor })?)
+    },
     "remember" => std.json.encode(c.remember("fact", args[3])?),
     "read" => std.json.encode(c.read(std.Uuid.parse(args[3])?)?),
     "recall" => std.json.encode(c.recall(args[3])?),

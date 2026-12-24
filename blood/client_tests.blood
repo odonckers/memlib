@@ -8,6 +8,6 @@ test "reject header injection and ambiguous destinations" {
 }
 
 test "ignore additional memory fields" {
-  let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"future\":true}")?
+  let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"pinned\":false,\"channel_id\":null,\"subject_ids\":[],\"valid_to\":null,\"source_type\":\"inferred\",\"written_by\":\"agent\",\"recorded_at\":\"t\",\"updated_at\":\"t\",\"payload\":{\"nested\":[1,true]},\"future\":true}")?
   assert m.content == "tea"
 }

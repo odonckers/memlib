@@ -15,9 +15,14 @@ pub struct Rejection { code: str, message: str }
 @derive(std.Json)
 pub struct Saved { id: str }
 
-/// The core fields returned by read, edit and recall.
+/// A memory returned by read, edit and recall.
 @derive(std.Json)
-pub struct Memory { id: str, mind: str, kind: str, content: str }
+pub struct Memory {
+  id: str, mind: str, kind: str, content: str, pinned: bool,
+  channel_id: Option<str>, subject_ids: Vec<str>, valid_to: Option<str>,
+  source_type: str, written_by: str, recorded_at: str, updated_at: str,
+  payload: Map<str, std.json.Value>,
+}
 
 /// A ranked page from the caller's mind.
 @derive(std.Json)
@@ -122,9 +127,9 @@ fn request<T: std.Json>(c: Client, method: str, path: str, body: str, expected: 
 }
 
 @derive(std.Json)
-struct Server { name: str, version: str }
+pub struct Server { name: str, version: str }
 @derive(std.Json)
-struct Capabilities { protocol: str, priming: str, server: Server, calls: Vec<str> }
+pub struct Capabilities { protocol: str, priming: str, server: Server, calls: Vec<str> }
 
 fn operation(method: str, path: str) -> str fails { Invalid } {
   let route = path.split("?")[0].clone()
@@ -212,8 +217,38 @@ pub fn Client.edit(c: Client, id: std.Uuid, content: str) -> Memory
 /// Search the first page in this agent's mind.
 pub fn Client.recall(c: Client, query: str) -> Page
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let path = "/v1/memories?q="
-  std.enc.push_percent(mut path, query, .Component)
+  c.list(Query { q: .Some(query.clone()) })?
+}
+
+/// Leave q absent for chronological listing. Cursors belong to the server.
+pub struct Query {
+  q: Option<str> = .None, kinds: Vec<str> = [], pinned: bool = false,
+  limit: u64 = 50, cursor: Option<str> = .None,
+}
+
+fn list_path(query: Query) -> str fails { Invalid } {
+  if query.limit < 1 || query.limit > 500 { fail Invalid {} }
+  let path = "/v1/memories?limit=${query.limit}"
+  if query.q is .Some(text) {
+    path.push("&q=")
+    std.enc.push_percent(mut path, text, .Component)
+  }
+  for kind in query.kinds {
+    path.push("&kind=")
+    std.enc.push_percent(mut path, kind, .Component)
+  }
+  if query.pinned { path.push("&pinned=true") }
+  if query.cursor is .Some(cursor) {
+    path.push("&cursor=")
+    std.enc.push_percent(mut path, cursor, .Component)
+  }
+  path
+}
+
+/// Fetch one page without retaining the results or cursor.
+pub fn Client.list(c: Client, query: Query) -> Page
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let path = list_path(query)?
   let page = request<Page>(c, "GET", path, "", 200)?
   for item in page.memories {
     let _ = std.Uuid.parse(item.id)?
@@ -228,4 +263,18 @@ pub fn Client.prime(c: Client, text: str) -> Priming
   let result = request<Priming>(c, "POST", "/v1/prime", std.json.encode(Prime { event: Event { text: text.clone() } }), 200)?
   let _ = std.Uuid.parse(result.decision_id)?
   result
+}
+
+
+/// Discover the negotiated versions and operations without sending credentials.
+pub fn Client.capabilities(c: Client) -> Capabilities
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<Capabilities>(c, "GET", "/v1/capabilities", "", 200)?
+}
+
+/// Delete one memory. A lost reply is never retried.
+pub fn Client.forget(c: Client, id: std.Uuid)
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let reply = c.exchange("DELETE", "/v1/memories/${id.text()}", "")?
+  if reply.status != 204 { fail std.json.decode<Failure>(reply.body)?.error }
 }
