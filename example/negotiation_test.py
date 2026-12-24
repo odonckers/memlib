@@ -1,6 +1,7 @@
 """Observe the first bytes sent to an incompatible local peer."""
 import json
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -26,12 +27,29 @@ def check(client, path, reply, data_reply=None, args=("remember", "private")):
                 assert request == (b"GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\n"
                                    b"Connection: close\r\n\r\n")
                 conn.sendall(reply)
-            if data_reply:
+            if data_reply is not None:
                 with listener.accept()[0] as conn:
                     conn.settimeout(3)
-                    assert b"/v1/memories" in conn.recv(4096)
+                    wire = b""
+                    while b"\r\n\r\n" not in wire:
+                        chunk = conn.recv(4096)
+                        assert chunk
+                        wire += chunk
+                    head, body = wire.split(b"\r\n\r\n", 1)
+                    length = int(head.split(b"Content-Length: ")[1])
+                    while len(body) < length:
+                        chunk = conn.recv(4096)
+                        assert chunk
+                        body += chunk
+                    assert b"Memory-Agent: scout" in head
+                    assert b"Authorization: Bearer " + b"ab"*32 in head
+                    if args[0] == "page":
+                        assert head.startswith(b"GET /v1/memories?limit=1&q=a%26b&kind=fact&cursor=a%2Bb%3D HTTP/1.1")
+                    if args[0] == "remember":
+                        assert json.loads(body) == {"kind": "fact", "content": "private"}
                     conn.sendall(data_reply)
             stdout, stderr = proc.communicate(timeout=3)
+            assert not select.select([listener], [], [], 0)[0], "unexpected retry"
             assert proc.returncode and not stdout and b"private" not in stderr
     path.unlink()
 
@@ -54,13 +72,18 @@ with tempfile.TemporaryDirectory() as home:
     for reply in [frame(b"{}", 201), frame(b'{"id":"wrong"}', 201), frame(b"{", 201)]:
         check(sys.argv[1], dest, frame(good), reply)
     uid = "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
-    record = dict(id=uid, mind="scout", kind="fact", content="private")
+    record = dict(id=uid, mind="scout", kind="fact", content="private", pinned=False,
+                  channel_id=None, subject_ids=[], valid_to=None, source_type="inferred",
+                  written_by="agent", recorded_at="2026-01-01T00:00:00Z",
+                  updated_at="2026-01-01T00:00:00Z", payload={})
     for change in (dict(id=uid[:-1]+"0"), dict(mind="chief")):
         bad = frame(json.dumps(record | change).encode())
         for args in (("read", uid), ("edit", uid, "private")):
             check(sys.argv[1], dest, frame(good), bad, args)
     page = dict(memories=[record | dict(mind="chief")], next=None)
     check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), ("recall", "private"))
+    check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), ("page", "a&b", "a+b="))
+    check(sys.argv[1], dest, frame(good), b"")  # lost write response
     created = frame(json.dumps({"id": uid}).encode(), 201)
     for old, new in [(b"application/json", b"text/plain"), (b"201", b"0201"),
                      (b"Content-Type", b" Content-Type"), (b"Length: ", b"Length: +"),
@@ -70,3 +93,61 @@ with tempfile.TemporaryDirectory() as home:
                      (b"Content-Type", b"Transfer-Encoding: chunked\r\nContent-Type"),
                      (b"Content-Type", b"bad header\r\nContent-Type")]:
         check(sys.argv[1], dest, frame(good), created.replace(old, new, 1))
+
+    # A permissive socket must receive nothing, even an anonymous GET.
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(dest))
+        listener.listen()
+        dest.chmod(0o666)
+        args = [sys.argv[1], dest, "scout", "remember", "private"]
+        result = subprocess.run(args, capture_output=True, timeout=5, env={})
+        assert result.returncode == 1 and not select.select([listener], [], [], 0)[0]
+        dest.chmod(0o600)
+        # A private but silent peer must not hang the application.
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={}) as proc:
+            listener.settimeout(5)
+            with listener.accept()[0] as conn:
+                assert conn.recv(4096).startswith(b"GET /v1/capabilities")
+                stdout, stderr = proc.communicate(timeout=5)
+                assert proc.returncode == 1 and not stdout and b"private" not in stderr
+
+        # Invalid client documents must fail before any connection.
+        path = Path(home) / "credentials.json"
+        token = "ab"*32
+        entry = dict(agent="scout", token=token)
+        config = dict(version=1, socket=str(dest), tokens=[entry])
+
+        def reject():
+            result = subprocess.run(args, env={"BOTD_MEM_SOCKET_CREDENTIALS": path},
+                                    capture_output=True, timeout=5)
+            assert result.returncode == 1 and not result.stdout
+            assert token.encode() not in result.stderr
+            assert not select.select([listener], [], [], 0)[0]
+
+        reject()
+        valid_text = json.dumps(config)
+        path.write_text(valid_text)
+        path.chmod(0o644)
+        reject()
+        path.chmod(0o600)
+        link = path.with_suffix(".link")
+        link.hardlink_to(path)
+        reject()
+        link.unlink()
+        path.rename(link)
+        path.symlink_to(link)
+        reject()
+        path.unlink()
+        for change in (dict(version=2), dict(extra=True), dict(socket="/wrong"),
+                       dict(tokens=[]), dict(tokens=[entry | dict(agent="chief")]),
+                       dict(tokens=[entry, entry | dict(token="cd"*32)]),
+                       dict(tokens=[entry, entry | dict(agent="chief")]),
+                       dict(tokens=[entry | dict(extra=True)])):
+            path.write_text(json.dumps(config | change))
+            path.chmod(0o600)
+            reject()
+        for malformed in ("{", '{"version":1,' + valid_text[1:],
+                          valid_text.replace('"agent":', '"agent":"scout","agent":'),
+                          valid_text + " " * 1048576):
+            path.write_text(malformed)
+            reject()

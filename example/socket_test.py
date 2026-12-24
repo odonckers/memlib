@@ -18,6 +18,16 @@ def exercise(client, server, root):
     sock = root / "botd-mem/memory.sock"
     tokens = {"scout": "ab" * 32, "chief": "cd" * 32}
 
+    credentials = root / "credentials.json"
+
+    def rotate(token):
+        tokens["scout"] = token
+        grant(tokens)
+        entries = [dict(agent=name, token=value) for name, value in tokens.items()]
+        with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as out:
+            json.dump(dict(version=1, socket=str(sock), tokens=entries), out)
+        os.replace(out.name, credentials)
+
     def grant(agents):
         grants = [
             dict(agent=name, token_sha256=hashlib.sha256(tokens[name].encode()).hexdigest(),
@@ -117,7 +127,13 @@ def exercise(client, server, root):
             episode = call("create", json.dumps(payload))["id"]
             saved = call("read", episode)
             assert saved["payload"] == payload and saved["source_type"] == "conversation"
-            assert call("clear", episode)["kind"] == "fact"
+            assert saved["channel_id"] == "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
+            assert saved["subject_ids"] == ["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"]
+            assert saved["valid_to"].startswith("2035-01-01")
+            cleared = call("clear", episode)
+            assert cleared["kind"] == "fact" and cleared["valid_to"] is None
+            assert cleared["subject_ids"] == [] and cleared["channel_id"] == saved["channel_id"]
+            call("create", '{"invalid":null}', error="bad_request")
             archive = call("export", "-")
             assert len(archive["files"]) == 2
             assert call("import", json.dumps(archive)) == {"imported": 2, "refused": []}
@@ -128,10 +144,11 @@ def exercise(client, server, root):
                 call(*args, error="unsupported")
             assert call("read", mid) == edit
 
-    # Keep one client instance alive across a complete service restart.
+    # Keep one client alive across a restart and replace both grants atomically.
+    rotate("de" * 32)
     with running():
         reader = subprocess.Popen([client, sock, "scout", "reconnect", mid],
-                                  env={"MEMLIB_TEST_TOKEN": tokens["scout"]},
+                                  env={"BOTD_MEM_SOCKET_CREDENTIALS": credentials},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
             assert select.select([reader.stdout], [], [], 5)[0]
@@ -142,6 +159,7 @@ def exercise(client, server, root):
             raise
     try:
         with running():
+            rotate("ef" * 32)
             after = call("edit", mid, "reopened")
             output, _ = reader.communicate("", timeout=5)
             assert reader.returncode == 0 and before["content"] == text

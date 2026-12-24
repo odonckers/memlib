@@ -1,12 +1,17 @@
 namespace example
 
-fn run(args: Vec<str>, token: Option<str>) -> str
+fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
     needs { std.os.Libc, std.sys.Stdio }
     fails { std.sys.IoError, memlib.Invalid, memlib.Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   if args.len() < 4 { fail memlib.Invalid {} }
-  let c = match token {
-    .Some(value) => memlib.scoped(args[0], args[1], value)?,
-    .None => memlib.connect(args[0], args[1])?,
+  let c = if credentials is .Some(path) {
+    if token is .Some(_) { fail memlib.Invalid {} }
+    memlib.with_credentials(args[0], args[1], path)?
+  } else {
+    match token {
+      .Some(value) => memlib.scoped(args[0], args[1], value)?,
+      .None => memlib.connect(args[0], args[1])?,
+    }
   }
   match args[2] {
     "exchange" => {
@@ -31,6 +36,9 @@ fn run(args: Vec<str>, token: Option<str>) -> str
     "create" => {
       let payload = std.json.decode<Map<str, std.json.Value>>(args[3])?
       std.json.encode(c.create(memlib.NewMemory { kind: "episode", content: "Orchard harvest",
+        channel_id: .Some("01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"),
+        subject_ids: .Some(["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"]),
+        valid_to: .Some("2035-01-01T00:00:00Z"),
         source_type: .Some("conversation"), payload: .Some(payload) })?)
     },
     "clear" => std.json.encode(c.patch(std.Uuid.parse(args[3])?, memlib.Patch {
@@ -61,7 +69,8 @@ fn run(args: Vec<str>, token: Option<str>) -> str
 /// Exercise the socket with synthetic data only.
 pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
   try {
-    let answer = run(std.os.args(), std.sys.Env.var("MEMLIB_TEST_TOKEN"))?
+    let answer = run(std.os.args(), std.sys.Env.var("MEMLIB_TEST_TOKEN"),
+                     std.sys.Env.var("BOTD_MEM_SOCKET_CREDENTIALS"))?
     std.sys.Stdio.write_out(std.bytes.of_str("$answer\n"))?
     0
   } catch {
