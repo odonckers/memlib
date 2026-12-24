@@ -24,3 +24,26 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  blood:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned Blood compiler
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=blood-0.0.22-linux-x86_64.tar.gz
+          curl --fail --location --retry 3 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $archive" | sha256sum --check
+          mkdir blood-sdk
+          tar -xzf "$archive" -C blood-sdk
+          echo "$RUNNER_TEMP/blood-sdk" >> "$GITHUB_PATH"
+      - run: blood check && blood test --engine vm
+      - run: blood build example.main -o "$RUNNER_TEMP/client"
+      - name: Exercise the pinned reference server
+        run: |
+          rustup toolchain install
+          cargo install --locked --git https://github.com/odonckers/memd --rev 0b761e1858e2ffb7d91b1f60b69e30b44bdf5b73 --root "$RUNNER_TEMP/reference" botd-mem
+          python3 example/socket_test.py "$RUNNER_TEMP/client" "$RUNNER_TEMP/reference/bin/botd-mem"

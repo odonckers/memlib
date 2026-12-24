@@ -1,0 +1,140 @@
+namespace memlib
+
+/// A Unix socket bound to one agent. Each operation uses a fresh connection.
+pub struct Client { priv socket: str, priv agent: str, priv authorization: str }
+
+/// Invalid client configuration, peer or response framing.
+@derive(Copy)
+pub struct Invalid {}
+
+/// A protocol failure. Show message to the caller and branch on code.
+@derive(std.Json)
+pub struct Rejection { code: str, message: str }
+
+/// An immutable memory identity returned by remember.
+@derive(std.Json)
+pub struct Saved { id: str }
+
+/// The core fields returned by read, edit and recall.
+@derive(std.Json)
+pub struct Memory { id: str, mind: str, kind: str, content: str }
+
+/// A ranked page from the caller's mind.
+@derive(std.Json)
+pub struct Page { memories: Vec<Memory>, next: Option<str> }
+
+/// Rendered prompt text for one Priming layer.
+@derive(std.Json)
+pub struct Layer { text: str }
+
+/// Prompt layers and the decision to cite when recording a turn.
+@derive(std.Json)
+pub struct Priming { standing: Layer, cued: Layer, recent: Layer, decision_id: str }
+
+@derive(std.Json)
+struct Failure { error: Rejection }
+@derive(std.Json)
+struct NewMemory { kind: str, content: str }
+@derive(std.Json)
+struct Edit { content: str }
+@derive(std.Json)
+struct Event { text: str }
+@derive(std.Json)
+struct Prime { event: Event }
+
+/// Configure a single-owner connection without a bearer.
+pub fn connect(socket: str, agent: str) -> Client fails { Invalid } {
+  if !socket.starts_with("/") || socket.contains("\0") || agent.is_empty() || agent.len() > 64 {
+    fail Invalid {}
+  }
+  for i in 0..agent.len() {
+    let b = agent.byte(i)
+    if !std.text.is_ascii_lower(b) && !(b >= 48 && b <= 57) && b != 45 { fail Invalid {} }
+  }
+  Client { socket: socket.clone(), agent: agent.clone(), authorization: "" }
+}
+
+/// Bind a caller-supplied synthetic test grant to this socket and agent.
+pub fn scoped(socket: str, agent: str, token: str) -> Client fails { Invalid } {
+  if token.len() != 64 { fail Invalid {} }
+  for i in 0..token.len() {
+    let b = token.byte(i)
+    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { fail Invalid {} }
+  }
+  let c = connect(socket, agent)?
+  c.authorization = "Authorization: Bearer $token\r\n"
+  c
+}
+
+fn response(raw: str, expected: u64) -> str fails { Invalid, Rejection, std.json.Bad } {
+  let end = raw.find("\r\n\r\n") ?? raw.len()
+  if end == 0 || end == raw.len() { fail Invalid {} }
+  let headers = raw[0..end].lines()
+  let status = headers[0].split(" ")
+  if status.len() < 2 || status[0] != "HTTP/1.1" { fail Invalid {} }
+  let code = std.num.parse_u64(status[1]) ?? 0
+  let body = raw[end + 4..raw.len()].clone()
+  let length = false
+  for line in headers {
+    let lower = std.text.ascii_lower_str(line)
+    if lower.starts_with("transfer-encoding:") { fail Invalid {} }
+    if lower.starts_with("content-length:") {
+      if length || (std.num.parse_u64(lower[15..lower.len()].trim()) ?? 99999999) != body.len() { fail Invalid {} }
+      length = true
+    }
+  }
+  if !length || code < 100 || code > 599 { fail Invalid {} }
+  if code != expected { fail std.json.decode<Failure>(body)?.error }
+  body
+}
+
+fn request<T: std.Json>(c: Client, method: str, path: str, body: str, expected: u64) -> T
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let fd = std.os.unix_connect(c.socket)?
+  defer std.os.close_quiet(move fd)
+  let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
+  if std.os.unix_peer(fd)?.uid() != uid { fail Invalid {} }
+  let head = "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nMemory-Agent: ${c.agent}\r\n${c.authorization}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n"
+  std.os.send_all(fd, std.bytes.of_str("$head$body"))?
+  let bytes = std.bytes.Bytes.new()
+  let chunk = [0u8; 8192]
+  loop {
+    let n = std.os.recv(fd, mut chunk)?
+    if n == 0 { break }
+    if bytes.len() + n > 8388608 { fail Invalid {} }
+    bytes.push_bytes(chunk[0..n])
+  }
+  std.json.decode<T>(response(bytes.to_str()?, expected)?)?
+}
+
+/// Store a memory and return its assigned UUID.
+pub fn Client.remember(c: Client, kind: str, content: str) -> Saved
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<Saved>(c, "POST", "/v1/memories", std.json.encode(NewMemory { kind: kind.clone(), content: content.clone() }), 201)?
+}
+
+/// Read one record by UUID.
+pub fn Client.read(c: Client, id: std.Uuid) -> Memory
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<Memory>(c, "GET", "/v1/memories/${id.text()}", "", 200)?
+}
+
+/// Replace only the Markdown body.
+pub fn Client.edit(c: Client, id: std.Uuid, content: str) -> Memory
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<Memory>(c, "PATCH", "/v1/memories/${id.text()}", std.json.encode(Edit { content: content.clone() }), 200)?
+}
+
+/// Search the first page in this agent's mind.
+pub fn Client.recall(c: Client, query: str) -> Page
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let path = "/v1/memories?q="
+  std.enc.push_percent(mut path, query, .Component)
+  request<Page>(c, "GET", path, "", 200)?
+}
+
+/// Ask for prompt layers for an event with default budgets.
+pub fn Client.prime(c: Client, text: str) -> Priming
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<Priming>(c, "POST", "/v1/prime", std.json.encode(Prime { event: Event { text: text.clone() } }), 200)?
+}
