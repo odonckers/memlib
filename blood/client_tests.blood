@@ -1,0 +1,13 @@
+namespace memlib
+
+test "reject header injection and ambiguous destinations" {
+  assert (try connect("/unused", "a\r\nX: b")).is_err()
+  assert (try connect("relative", "scout")).is_err()
+  assert (try connect("/unused", "scout")).is_ok()
+  assert (try scoped("/unused", "scout", "bad")).is_err()
+}
+
+test "ignore additional memory fields" {
+  let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"future\":true}")?
+  assert m.content == "tea"
+}
