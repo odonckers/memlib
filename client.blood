@@ -28,25 +28,8 @@ pub struct Memory {
 @derive(std.Json)
 pub struct Page { memories: Vec<Memory>, next: Option<str> }
 
-/// Rendered prompt text for one Priming layer.
-@derive(std.Json)
-pub struct Layer { text: str }
-
-/// Prompt layers and the decision to cite when recording a turn.
-@derive(std.Json)
-pub struct Priming { standing: Layer, cued: Layer, recent: Layer, decision_id: str }
-
 @derive(std.Json)
 struct Failure { error: Rejection }
-@derive(std.Json)
-struct NewMemory { kind: str, content: str }
-@derive(std.Json)
-struct Edit { content: str }
-@derive(std.Json)
-struct Event { text: str }
-@derive(std.Json)
-struct Prime { event: Event }
-
 /// Configure a single-owner connection without a bearer.
 pub fn connect(socket: str, agent: str) -> Client fails { Invalid } {
   if !socket.starts_with("/") || socket.contains("\0") || agent.is_empty() || agent.len() > 64 {
@@ -172,16 +155,34 @@ pub fn Client.exchange(c: Client, method: str, path: str, body: str) -> Response
   send(c, "$head$body")?
 }
 
+// Bound idle time independently for each write and read, including EOF.
+fn ready(fd: std.os.Fd, events: i16) needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  let batch = std.os.poll_batch_fd(fd.borrow(), events)
+  if std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), 3000)? != 1 { fail Invalid {} }
+}
+
 fn send(c: Client, wire: str) -> Response
     needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
-  let fd = std.os.unix_connect(c.socket)?
-  defer std.os.close_quiet(move fd)
   let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
+  let st = std.os.lstat(c.socket)?
+  if std.sys.stat_uid(st) != uid || (std.sys.stat_mode(st) & 0o170077) != 0o140000 {
+    fail Invalid {}
+  }
+  let fd = std.os.unix_connect_nonblocking(c.socket)?
+  defer std.os.close_quiet(move fd)
   if std.os.unix_peer(fd)?.uid() != uid { fail Invalid {} }
-  std.os.send_all(fd, std.bytes.of_str(wire))?
+  let data = std.bytes.of_str(wire)
+  let offset: u64 = 0
+  while offset < data.len() {
+    ready(fd, std.os.POLLOUT)?
+    let sent = std.os.send(fd, data[offset..data.len()])?
+    if sent == 0 { fail Invalid {} }
+    offset = offset + sent
+  }
   let bytes = std.bytes.Bytes.new()
   let chunk = [0u8; 8192]
   loop {
+    ready(fd, std.os.POLLIN)?
     let n = std.os.recv(fd, mut chunk)?
     if n == 0 { break }
     if bytes.len() + n > 8388608 { fail Invalid {} }
@@ -193,9 +194,7 @@ fn send(c: Client, wire: str) -> Response
 /// Store a memory and return its assigned UUID.
 pub fn Client.remember(c: Client, kind: str, content: str) -> Saved
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let saved = request<Saved>(c, "POST", "/v1/memories", std.json.encode(NewMemory { kind: kind.clone(), content: content.clone() }), 201)?
-  let _ = std.Uuid.parse(saved.id)?
-  saved
+  c.create(NewMemory { kind: kind.clone(), content: content.clone() })?
 }
 
 /// Read one record by UUID.
@@ -209,9 +208,7 @@ pub fn Client.read(c: Client, id: std.Uuid) -> Memory
 /// Replace only the Markdown body.
 pub fn Client.edit(c: Client, id: std.Uuid, content: str) -> Memory
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let record = request<Memory>(c, "PATCH", "/v1/memories/${id.text()}", std.json.encode(Edit { content: content.clone() }), 200)?
-  if record.id != id.text() || record.mind != c.agent { fail Invalid {} }
-  record
+  c.patch(id, Patch { content: .Some(content.clone()) })?
 }
 
 /// Search the first page in this agent's mind.
@@ -260,11 +257,8 @@ pub fn Client.list(c: Client, query: Query) -> Page
 /// Ask for prompt layers for an event with default budgets.
 pub fn Client.prime(c: Client, text: str) -> Priming
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let result = request<Priming>(c, "POST", "/v1/prime", std.json.encode(Prime { event: Event { text: text.clone() } }), 200)?
-  let _ = std.Uuid.parse(result.decision_id)?
-  result
+  c.prime_with(PrimeRequest { event: Event { text: text.clone() } })?
 }
-
 
 /// Discover the negotiated versions and operations without sending credentials.
 pub fn Client.capabilities(c: Client) -> Capabilities

@@ -1,0 +1,80 @@
+namespace memlib
+
+@derive(std.Json)
+pub struct Event { text: str, kind: str = "message", subject_ids: Vec<str> = [] }
+@derive(std.Json)
+pub struct Budget { standing: u64 = 1500, cued: u64 = 1500, recent: u64 = 500 }
+
+pub struct PrimeRequest {
+  event: Event, channel_id: Option<str> = .None,
+  standing_hash: Option<str> = .None, budget: Option<Budget> = .None,
+}
+
+@derive(std.Json)
+pub struct Origin { kind: str, id: Option<str>, name: Option<str> }
+@derive(std.Json)
+pub struct Source {
+  mind: Origin, recorded_at: str, source_type: str, source_trust: str,
+  written_by: str, author: Option<str>,
+}
+@derive(std.Json)
+pub struct Item {
+  id: str, ref: str, content: str, tokens: u64, source: Source,
+  why: str, kind: str, valid_to: Option<str>, overdue: bool, change: Option<str>,
+}
+@derive(std.Json)
+pub struct Layer { text: str, items: Vec<Item> }
+@derive(std.Json)
+pub struct Standing { hash: str, unchanged: bool, text: str, items: Vec<Item> }
+@derive(std.Json)
+pub struct Counts { standing: u64, cued: u64, recent: u64 }
+@derive(std.Json)
+pub struct Priming {
+  standing: Standing, cued: Layer, recent: Layer, decision_id: str,
+  left_out: Counts, token_estimate: str, context_hash: str, policy_version: str,
+}
+
+@derive(std.Json)
+struct StandingReply { hash: str, unchanged: bool, text: Option<str>, items: Option<Vec<Item>> }
+@derive(std.Json)
+struct PrimeReply {
+  standing: StandingReply, cued: Layer, recent: Layer, decision_id: str,
+  left_out: Counts, token_estimate: str, context_hash: str, policy_version: str,
+}
+
+fn prime_body(input: PrimeRequest) -> str {
+  let out = std.json.Writer.new()
+  out.begin_object()
+  out.field("event", input.event)
+  out.field_opt("channel_id", input.channel_id)
+  out.field_opt("standing_hash", input.standing_hash)
+  out.field_opt("budget", input.budget)
+  out.end_object()
+  out.finish()
+}
+
+fn check_items(items: Vec<Item>) fails { std.Malformed } {
+  for item in items { let _ = std.Uuid.parse(item.id)? }
+}
+
+/// When unchanged is true, reuse the caller's standing text for that hash.
+pub fn Client.prime_with(c: Client, input: PrimeRequest) -> Priming
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let result = request<PrimeReply>(c, "POST", "/v1/prime", prime_body(input), 200)?
+  let _ = std.Uuid.parse(result.decision_id)?
+  let layer = result.standing
+  if layer.unchanged {
+    let .Some(hash) = input.standing_hash else { fail Invalid {} }
+    if hash != layer.hash || layer.text is .Some(_) || layer.items is .Some(_) { fail Invalid {} }
+  } else {
+    if layer.text is .None || layer.items is .None { fail Invalid {} }
+  }
+  let standing = Standing { hash: layer.hash, unchanged: layer.unchanged,
+    text: layer.text ?? "", items: layer.items ?? [] }
+  check_items(standing.items)?
+  check_items(result.cued.items)?
+  check_items(result.recent.items)?
+  Priming { standing, cued: result.cued, recent: result.recent, decision_id: result.decision_id,
+    left_out: result.left_out, token_estimate: result.token_estimate,
+    context_hash: result.context_hash, policy_version: result.policy_version }
+}

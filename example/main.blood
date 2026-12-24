@@ -1,8 +1,8 @@
 namespace example
 
 fn run(args: Vec<str>, token: Option<str>) -> str
-    needs { std.os.Libc }
-    fails { memlib.Invalid, memlib.Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+    needs { std.os.Libc, std.sys.Stdio }
+    fails { std.sys.IoError, memlib.Invalid, memlib.Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   if args.len() < 4 { fail memlib.Invalid {} }
   let c = match token {
     .Some(value) => memlib.scoped(args[0], args[1], value)?,
@@ -21,9 +21,35 @@ fn run(args: Vec<str>, token: Option<str>) -> str
       std.json.encode(c.list(memlib.Query { q: .Some(args[3].clone()), kinds: ["fact"], limit: 1, cursor })?)
     },
     "remember" => std.json.encode(c.remember("fact", args[3])?),
+    "reconnect" => {
+      let id = std.Uuid.parse(args[3])?
+      let first = c.read(id)?
+      std.sys.Stdio.write_out(std.bytes.of_str("${std.json.encode(first)}\n"))?
+      let _ = std.sys.Stdio.read_all_bytes(1)?
+      std.json.encode(c.read(id)?)
+    },
+    "create" => {
+      let payload = std.json.decode<Map<str, std.json.Value>>(args[3])?
+      std.json.encode(c.create(memlib.NewMemory { kind: "episode", content: "Orchard harvest",
+        source_type: .Some("conversation"), payload: .Some(payload) })?)
+    },
+    "clear" => std.json.encode(c.patch(std.Uuid.parse(args[3])?, memlib.Patch {
+      kind: .Some("fact"), valid_to: .Clear, subject_ids: .Some([]),
+    })?),
     "read" => std.json.encode(c.read(std.Uuid.parse(args[3])?)?),
     "recall" => std.json.encode(c.recall(args[3])?),
     "prime" => std.json.encode(c.prime(args[3])?),
+    "cached" => {
+      if args.len() != 5 { fail memlib.Invalid {} }
+      std.json.encode(c.prime_with(memlib.PrimeRequest {
+        event: memlib.Event { text: args[3].clone(), kind: "routine" },
+        standing_hash: .Some(args[4].clone()), budget: .Some(memlib.Budget { cued: 0 }),
+      })?)
+    },
+    "pin" => std.json.encode(c.pin(std.Uuid.parse(args[3])?, true)?),
+    "unpin" => std.json.encode(c.pin(std.Uuid.parse(args[3])?, false)?),
+    "export" => std.json.encode(c.export_files()?),
+    "import" => std.json.encode(c.import_files(std.json.decode<memlib.Archive>(args[3])?)?),
     "edit" => {
       if args.len() != 5 { fail memlib.Invalid {} }
       std.json.encode(c.edit(std.Uuid.parse(args[3])?, args[4])?)

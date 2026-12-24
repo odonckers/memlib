@@ -11,3 +11,9 @@ test "ignore additional memory fields" {
   let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"pinned\":false,\"channel_id\":null,\"subject_ids\":[],\"valid_to\":null,\"source_type\":\"inferred\",\"written_by\":\"agent\",\"recorded_at\":\"t\",\"updated_at\":\"t\",\"payload\":{\"nested\":[1,true]},\"future\":true}")?
   assert m.content == "tea"
 }
+
+test "absent creation fields and explicit edit clearing" {
+  assert create_body(NewMemory { kind: "fact", content: "tea" }) == "{\"kind\":\"fact\",\"content\":\"tea\"}"
+  assert patch_body(Patch { valid_to: .Clear }) == "{\"valid_to\":null}"
+  assert patch_body(Patch { kind: .Some("trait") }) == "{\"kind\":\"trait\"}"
+}
