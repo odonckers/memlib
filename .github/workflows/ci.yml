@@ -27,7 +27,7 @@ jobs:
 
   blood:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned Blood compiler
@@ -40,11 +40,10 @@ jobs:
           mkdir blood-sdk
           tar -xzf "$archive" -C blood-sdk
           echo "$RUNNER_TEMP/blood-sdk" >> "$GITHUB_PATH"
-      - run: blood check && blood test --engine vm
-      - run: blood build example.main -o "$RUNNER_TEMP/client"
-      - run: python3 example/negotiation_test.py "$RUNNER_TEMP/client"
+      - run: bash example/verify.sh
       - name: Exercise the pinned reference server
         run: |
           rustup toolchain install
-          cargo install --locked --git https://github.com/odonckers/memd --rev 0b761e1858e2ffb7d91b1f60b69e30b44bdf5b73 --root "$RUNNER_TEMP/reference" botd-mem
+          cargo install --locked --git https://github.com/odonckers/memd --rev 5cc8a6a5e36c5c61c9f4ef09e01b665bea3cdd54 --root "$RUNNER_TEMP/reference" botd-mem
+          blood build example.main -o "$RUNNER_TEMP/client"
           python3 example/socket_test.py "$RUNNER_TEMP/client" "$RUNNER_TEMP/reference/bin/botd-mem"
