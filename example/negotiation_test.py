@@ -65,6 +65,8 @@ with tempfile.TemporaryDirectory() as home:
     for old, new in [(b"application/json", b"text/plain"), (b"201", b"0201"),
                      (b"Content-Type", b" Content-Type"), (b"Length: ", b"Length: +"),
                      (b"\r\nContent-Type", b"\nContent-Type"),
+                     (b"Content-Type", b"Transfer-Encoding : chunked\r\nContent-Type"),
+                     (b"Content-Type", b"colonless\r\nContent-Type"),
                      (b"Content-Type", b"Transfer-Encoding: chunked\r\nContent-Type"),
                      (b"Content-Type", b"bad header\r\nContent-Type")]:
         check(sys.argv[1], dest, frame(good), created.replace(old, new, 1))
