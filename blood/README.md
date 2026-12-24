@@ -53,3 +53,9 @@ rejected input, isolation, Markdown, stale search hits, Priming and revocation.
 - Keep existing integrations on Rust until botd passes the same checks. To
   roll back this trial, stop the example and run `cargo test --locked` at
   98afd67c13789e12dc063c4d248c9a732b49e7fe. No migration or release occurs.
+
+For conformance tests, Client.exchange(method, path, body) returns the HTTP
+status and raw UTF-8 body, including errors. It accepts only memory v1 paths
+and GET, POST, PUT, DELETE or PATCH. The example's exchange command takes those
+three arguments and prints the status line followed by the body. Use this for
+malformed JSON cases, budgets, discovery and forget. These lack typed methods.

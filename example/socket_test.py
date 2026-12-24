@@ -45,6 +45,9 @@ def exercise(client, server, root):
                     break
                 assert service.poll() is None
                 time.sleep(.02)
+            bad = subprocess.run([client, sock, "scout", "exchange", "GET",
+                                  "/v1/memories\r\nX: bad", ""], timeout=5, capture_output=True)
+            assert bad.returncode == 1 and b"framing" in bad.stderr
             call("remember", "", error="bad_request")
             mid = call("remember", "The orchard gate sticks.")["id"]
             assert str(uuid.UUID(mid)) == mid

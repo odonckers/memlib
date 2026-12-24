@@ -9,6 +9,11 @@ fn run(args: Vec<str>, token: Option<str>) -> str
     .None => memlib.connect(args[0], args[1])?,
   }
   match args[2] {
+    "exchange" => {
+      if args.len() != 6 { fail memlib.Invalid {} }
+      let reply = c.exchange(args[3], args[4], args[5])?
+      "${reply.status}\n${reply.body}"
+    },
     "remember" => std.json.encode(c.remember("fact", args[3])?),
     "read" => std.json.encode(c.read(std.Uuid.parse(args[3])?)?),
     "recall" => std.json.encode(c.recall(args[3])?),

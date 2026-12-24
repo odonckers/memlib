@@ -66,7 +66,10 @@ pub fn scoped(socket: str, agent: str, token: str) -> Client fails { Invalid } {
   c
 }
 
-fn response(raw: str, expected: u64) -> str fails { Invalid, Rejection, std.json.Bad } {
+/// A complete protocol reply, including error responses and empty 204 bodies.
+pub struct Response { status: u64, body: str }
+
+fn response(raw: str) -> Response fails { Invalid } {
   let end = raw.find("\r\n\r\n") ?? raw.len()
   if end == 0 || end == raw.len() { fail Invalid {} }
   let headers = raw[0..end].lines()
@@ -83,13 +86,27 @@ fn response(raw: str, expected: u64) -> str fails { Invalid, Rejection, std.json
       length = true
     }
   }
-  if !length || code < 100 || code > 599 { fail Invalid {} }
-  if code != expected { fail std.json.decode<Failure>(body)?.error }
-  body
+  if (!length && code != 204) || (code == 204 && !body.is_empty()) || code < 100 || code > 599 { fail Invalid {} }
+  Response { status: code, body }
 }
 
 fn request<T: std.Json>(c: Client, method: str, path: str, body: str, expected: u64) -> T
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let reply = c.exchange(method, path, body)?
+  if reply.status != expected { fail std.json.decode<Failure>(reply.body)?.error }
+  std.json.decode<T>(reply.body)?
+}
+
+/// Send a memory v1 request when the typed projection omits a field or operation.
+pub fn Client.exchange(c: Client, method: str, path: str, body: str) -> Response
+    needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
+  if method != "GET" && method != "POST" && method != "PATCH" && method != "DELETE" && method != "PUT" {
+    fail Invalid {}
+  }
+  if !path.starts_with("/v1/") { fail Invalid {} }
+  for i in 0..path.len() {
+    if path.byte(i) < 33 || path.byte(i) > 126 { fail Invalid {} }
+  }
   let fd = std.os.unix_connect(c.socket)?
   defer std.os.close_quiet(move fd)
   let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
@@ -104,7 +121,7 @@ fn request<T: std.Json>(c: Client, method: str, path: str, body: str, expected: 
     if bytes.len() + n > 8388608 { fail Invalid {} }
     bytes.push_bytes(chunk[0..n])
   }
-  std.json.decode<T>(response(bytes.to_str()?, expected)?)?
+  response(bytes.to_str()?)?
 }
 
 /// Store a memory and return its assigned UUID.
