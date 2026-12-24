@@ -2,5 +2,5 @@ Package {
   name: "example"
   entry: "example.main"
   ffi: .Some { value: Ffi { symbols: [] } }
-  deps: [Dep { name: "memlib", source: .Path { path: "../blood" } }]
+  deps: [Dep { name: "memlib", allow_ffi: true, source: .Path { path: "../blood" } }]
 }

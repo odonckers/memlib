@@ -4,7 +4,7 @@ Use this preview with synthetic data on a private Unix socket. From a consuming
 Blood project, replace REV with a reviewed 40-character commit.
 
 ```sh
-blood pkg add github:odonckers/memlib@REV --path blood
+blood pkg add github:odonckers/memlib@REV --path blood --name memlib --allow-ffi
 ```
 
 See [the executable](../example/main.blood) for error handling. The executable
