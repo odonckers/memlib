@@ -14,7 +14,11 @@ fetch() {
 }
 fetch botd f0bc20bdfbe795d1fd988acab8b53ae98baa9f4c
 git --git-dir="$work/botd.git" show FETCH_HEAD:docs/specs/fixtures/memory/v1/exchanges.json > "$work/exchanges.json"
-for rev in 5cc8a6a5e36c5c61c9f4ef09e01b665bea3cdd54 e02705f9d5b540d08211c2c514a10c96b16127e8; do
+for rev in \
+  5cc8a6a5e36c5c61c9f4ef09e01b665bea3cdd54 \
+  e02705f9d5b540d08211c2c514a10c96b16127e8 \
+  75c4183f42349a3e309db34a480642e9441071a7; do
+  echo "Testing memd $rev"
   fetch memd "$rev"
   mkdir "$work/$rev"
   git --git-dir="$work/memd.git" archive "$rev" blood | tar -x -C "$work/$rev"

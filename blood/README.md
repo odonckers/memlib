@@ -96,9 +96,11 @@ bash example/verify.sh
 
 The [script](../example/verify.sh) builds the native client, runs VM and
 negative socket tests and replays 24 pinned exchanges on each Blood memd.
-These two servers accept basic facts and content edits. They omit pin,
-export and import. The suite checks unsupported requests and verifies
-the record is unchanged. Each service uses its own disposable private home.
+All three pinned servers accept basic facts and content edits. Revision
+`75c4183` also supports pin and unpin. The two earlier revisions omit them.
+None of the three supports full episode creation, export or import.
+The suite checks that unsupported requests leave the record unchanged.
+Each service uses its own disposable private home.
 Run with Python 3.11 or newer and assertions enabled.
 
 For the full curation tests with the reference service, use Rust 1.99.1

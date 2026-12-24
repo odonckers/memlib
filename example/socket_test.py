@@ -120,10 +120,25 @@ def exercise(client, server, root):
         grant(tokens)
         assert call("read", mid) == edit
 
-        payload = {"cited": ["abc"], "turn": 42, "context": {"seen": True}}
-        if "pin" in caps["calls"]:
+        calls = caps["calls"]
+        if "pin" in calls:
             assert call("pin", mid)["pinned"]
-            assert not call("unpin", mid)["pinned"]
+            unpinned = call("unpin", mid)
+            assert not unpinned["pinned"]
+            # Pinning can advance updated_at even after the flag is restored.
+            baseline = call("read", mid)
+            assert baseline == unpinned == {**edit, "updated_at": unpinned["updated_at"]}
+        else:
+            call("pin", mid, error="unsupported")
+            call("unpin", mid, error="unsupported")
+            baseline = edit
+            assert call("read", mid) == baseline
+
+        # Memory 0.1 advertises remember without listing supported kinds.
+        # Only the pinned botd-mem reference accepts this full episode.
+        payload = {"cited": ["abc"], "turn": 42, "context": {"seen": True}}
+        episode = None
+        if caps["server"]["name"] == "botd-mem":
             episode = call("create", json.dumps(payload))["id"]
             saved = call("read", episode)
             assert saved["payload"] == payload and saved["source_type"] == "conversation"
@@ -134,15 +149,26 @@ def exercise(client, server, root):
             assert cleared["kind"] == "fact" and cleared["valid_to"] is None
             assert cleared["subject_ids"] == [] and cleared["channel_id"] == saved["channel_id"]
             call("create", '{"invalid":null}', error="bad_request")
-            archive = call("export")
-            assert len(archive["files"]) == 2
-            assert call("import", json.dumps(archive)) == {"imported": 2, "refused": []}
-            assert call("read", episode)["payload"] == payload
         else:
-            for args in (("pin", mid), ("export",), ("import", '{"files":[]}'),
-                         ("clear", mid), ("create", json.dumps(payload))):
-                call(*args, error="unsupported")
-            assert call("read", mid) == edit
+            call("create", json.dumps(payload), error="unsupported")
+            call("clear", mid, error="unsupported")
+            assert call("read", mid) == baseline
+
+        archive = {"files": []}
+        if "export" in calls:
+            archive = call("export")
+            assert len(archive["files"]) == (2 if episode else 1)
+        else:
+            call("export", error="unsupported")
+
+        if "import" in calls:
+            assert call("import", json.dumps(archive)) == {
+                "imported": len(archive["files"]), "refused": []}
+            if episode:
+                assert call("read", episode)["payload"] == payload
+        else:
+            call("import", json.dumps(archive), error="unsupported")
+            assert call("read", mid) == baseline
 
     # Keep one client alive across a restart and replace both grants atomically.
     rotate("de" * 32)
