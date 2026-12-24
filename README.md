@@ -13,14 +13,27 @@ log records which memories were used, without recording the event text.
 | [memd](https://github.com/odonckers/memd) | Bind the Unix socket, enforce access policy and manage service paths |
 | memlib | Store, retrieve, rank and curate local memories |
 
-## Planned Blood SDK
+## Opt-in Blood client preview
 
-[The component plan](https://github.com/odonckers/botd/issues/193) makes
-`memlib` the public client SDK for [memd](https://github.com/odonckers/memd).
-Both botd and independent applications will use the same SDK to request
-memory operations. The service will own Markdown storage, memory IDs,
-indexing, authorization, recall and Priming. Clients will need no direct
-access to the store.
+The [Blood SDK](https://github.com/odonckers/memlib/tree/15eea5d7e0e118b1c6e65a66495ed8d8cc629109/blood)
+lets independent applications call memd over HTTP on a private Unix socket.
+The client needs no store access. The Rust library above remains the current
+storage implementation. Use synthetic data for preview tests and keep real
+credentials in the trusted Rust client.
+
+With Blood 0.0.22, add the preview to a consuming project at the tested revision.
+
+```sh
+blood pkg add github:odonckers/memlib@15eea5d7e0e118b1c6e65a66495ed8d8cc629109 --path blood --name memlib --allow-ffi
+```
+
+The client checks for memory protocol `0.1`, Priming `0.6-draft` and the
+requested operation before sending data. The typed subset covers `remember`,
+`read`, content-only `edit`, first-page `recall` and `prime` with default
+budgets. memd authorizes calls and manages Markdown, IDs, indexing, recall
+and Priming. The client never retries writes. Read back state after a lost
+reply. See the [SDK guide](https://github.com/odonckers/memlib/blob/15eea5d7e0e118b1c6e65a66495ed8d8cc629109/blood/README.md)
+for the executable example, raw exchange and transport limits.
 
 ## Embed the Rust store
 
@@ -71,14 +84,29 @@ cargo doc --locked --no-deps
 ```
 
 [Cargo.toml](https://github.com/odonckers/memlib/blob/main/Cargo.toml) pins `botd-memory-server` to a botd commit until a
-compatible registry release is available. Keep the Linux and macOS Rust jobs
-in [CI](https://github.com/odonckers/memlib/blob/main/.github/workflows/ci.yml). When the Blood SDK package lands, add
-the [verified Blood 0.0.22 installer](https://github.com/odonckers/botd/blob/bc6c7bf5b0d21567467d6c3769ec705e3e95a3e8/.github/workflows/botd-ci.yml)
-on Ubuntu 24.04. Verify the archive checksum before extraction, then run
-`blood check` and `blood test --engine vm` in the SDK package directory.
+compatible registry release is available.
+[CI](https://github.com/odonckers/memlib/blob/main/.github/workflows/ci.yml)
+checks Rust on Linux and macOS and the Blood preview on Ubuntu 24.04.
 
 Keep the Markdown tree and priming log together when
 backing up a stopped store.
+
+### Check the Blood preview
+
+From the repository root, use Blood 0.0.22 and the pinned Rust toolchain.
+The negotiation test uses synthetic peers. The socket test runs the pinned
+Rust memd in a disposable home and checks scoped access, edits, recall,
+Priming and grant revocation.
+
+```sh
+blood check
+blood test --engine vm
+out=$(mktemp -d)
+blood build example.main -o "$out/client"
+python3 example/negotiation_test.py "$out/client"
+cargo install --locked --git https://github.com/odonckers/memd --rev 0b761e1858e2ffb7d91b1f60b69e30b44bdf5b73 --root "$out" botd-mem
+python3 example/socket_test.py "$out/client" "$out/bin/botd-mem"
+```
 
 Extracted from [the memory server](https://github.com/odonckers/memd/tree/f9329f84af60c4f633bd0f5f213e17926baa4276).
 Existing memory IDs and the priming policy version are preserved.
