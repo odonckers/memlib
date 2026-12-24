@@ -42,6 +42,7 @@ jobs:
           echo "$RUNNER_TEMP/blood-sdk" >> "$GITHUB_PATH"
       - run: blood check && blood test --engine vm
       - run: blood build example.main -o "$RUNNER_TEMP/client"
+      - run: python3 example/negotiation_test.py "$RUNNER_TEMP/client"
       - name: Exercise the pinned reference server
         run: |
           rustup toolchain install

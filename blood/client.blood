@@ -72,20 +72,44 @@ pub struct Response { status: u64, body: str }
 fn response(raw: str) -> Response fails { Invalid } {
   let end = raw.find("\r\n\r\n") ?? raw.len()
   if end == 0 || end == raw.len() { fail Invalid {} }
-  let headers = raw[0..end].lines()
+  let headers = raw[0..end].clone().split("\r\n")
   let status = headers[0].split(" ")
-  if status.len() < 2 || status[0] != "HTTP/1.1" { fail Invalid {} }
+  if status.len() < 3 || status[1].len() != 3 || status[0] != "HTTP/1.1" { fail Invalid {} }
   let code = std.num.parse_u64(status[1]) ?? 0
   let body = raw[end + 4..raw.len()].clone()
   let length = false
-  for line in headers {
+  let json = false
+  for i in 0..headers.len() {
+    let line = headers[i].clone()
+    for j in 0..line.len() {
+      let b = line.byte(j)
+      if (b < 32 && b != 9) || b == 127 { fail Invalid {} }
+    }
+    if i == 0 { continue }
+    let colon = line.find(":") ?? 0
+    if colon == 0 { fail Invalid {} }
+    for j in 0..colon {
+      let b = line.byte(j)
+      if !std.text.is_ascii_lower(std.text.ascii_lower(b)) && !std.text.is_ascii_digit(b) && b != 45 {
+        fail Invalid {}
+      }
+    }
     let lower = std.text.ascii_lower_str(line)
+    if lower.starts_with("content-type:") {
+      if json || lower[13..lower.len()].trim().split(";")[0] != "application/json" { fail Invalid {} }
+      json = true
+    }
     if lower.starts_with("transfer-encoding:") { fail Invalid {} }
     if lower.starts_with("content-length:") {
-      if length || (std.num.parse_u64(lower[15..lower.len()].trim()) ?? 99999999) != body.len() { fail Invalid {} }
+      let size = lower[15..lower.len()].trim()
+      for j in 0..size.len() {
+        if !std.text.is_ascii_digit(size.byte(j)) { fail Invalid {} }
+      }
+      if length || (std.num.parse_u64(size) ?? 99999999) != body.len() { fail Invalid {} }
       length = true
     }
   }
+  if !json && code != 204 { fail Invalid {} }
   if (!length && code != 204) || (code == 204 && !body.is_empty()) || code < 100 || code > 599 { fail Invalid {} }
   Response { status: code, body }
 }
@@ -97,22 +121,59 @@ fn request<T: std.Json>(c: Client, method: str, path: str, body: str, expected: 
   std.json.decode<T>(reply.body)?
 }
 
+@derive(std.Json)
+struct Server { name: str, version: str }
+@derive(std.Json)
+struct Capabilities { protocol: str, priming: str, server: Server, calls: Vec<str> }
+
+fn operation(method: str, path: str) -> str fails { Invalid } {
+  let route = path.split("?")[0].clone()
+  if route == "/v1/prime" && method == "POST" { return "prime" }
+  if route == "/v1/export" && method == "GET" { return "export" }
+  if route == "/v1/import" && method == "POST" { return "import" }
+  if route == "/v1/memories" {
+    if method == "GET" { return "list" }
+    if method == "POST" { return "remember" }
+  }
+  if route.starts_with("/v1/memories/") {
+    if route.ends_with("/pin") && (method == "PUT" || method == "DELETE") { return "pin" }
+    if method == "GET" { return "read" }
+    if method == "PATCH" { return "edit" }
+    if method == "DELETE" { return "forget" }
+  }
+  fail Invalid {}
+}
+
 /// Send a memory v1 request when the typed projection omits a field or operation.
 pub fn Client.exchange(c: Client, method: str, path: str, body: str) -> Response
-    needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
-  if method != "GET" && method != "POST" && method != "PATCH" && method != "DELETE" && method != "PUT" {
-    fail Invalid {}
-  }
-  if !path.starts_with("/v1/") { fail Invalid {} }
+    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.Malformed, std.json.Bad } {
   for i in 0..path.len() {
     if path.byte(i) < 33 || path.byte(i) > 126 { fail Invalid {} }
   }
+  let discovery = method == "GET" && path == "/v1/capabilities" && body.is_empty()
+  let call = if discovery { "" } else { operation(method, path)? }
+  let hello = send(c, "GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+  let caps = try { std.json.decode<Capabilities>(hello.body)? } catch {
+    std.json.Bad { .. } => fail Rejection { code: "incompatible", message: "Invalid memory capabilities." },
+  }
+  if hello.status != 200 || caps.protocol != "0.1" || caps.priming != "0.6-draft" {
+    fail Rejection { code: "incompatible", message: "Expected memory 0.1 and Priming 0.6-draft." }
+  }
+  if discovery { return hello }
+  if !caps.calls.contains(call) {
+    fail Rejection { code: "unsupported", message: "Server does not advertise $call." }
+  }
+  let head = "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nMemory-Agent: ${c.agent}\r\n${c.authorization}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n"
+  send(c, "$head$body")?
+}
+
+fn send(c: Client, wire: str) -> Response
+    needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
   let fd = std.os.unix_connect(c.socket)?
   defer std.os.close_quiet(move fd)
   let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
   if std.os.unix_peer(fd)?.uid() != uid { fail Invalid {} }
-  let head = "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nMemory-Agent: ${c.agent}\r\n${c.authorization}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n"
-  std.os.send_all(fd, std.bytes.of_str("$head$body"))?
+  std.os.send_all(fd, std.bytes.of_str(wire))?
   let bytes = std.bytes.Bytes.new()
   let chunk = [0u8; 8192]
   loop {
@@ -127,19 +188,25 @@ pub fn Client.exchange(c: Client, method: str, path: str, body: str) -> Response
 /// Store a memory and return its assigned UUID.
 pub fn Client.remember(c: Client, kind: str, content: str) -> Saved
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  request<Saved>(c, "POST", "/v1/memories", std.json.encode(NewMemory { kind: kind.clone(), content: content.clone() }), 201)?
+  let saved = request<Saved>(c, "POST", "/v1/memories", std.json.encode(NewMemory { kind: kind.clone(), content: content.clone() }), 201)?
+  let _ = std.Uuid.parse(saved.id)?
+  saved
 }
 
 /// Read one record by UUID.
 pub fn Client.read(c: Client, id: std.Uuid) -> Memory
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  request<Memory>(c, "GET", "/v1/memories/${id.text()}", "", 200)?
+  let record = request<Memory>(c, "GET", "/v1/memories/${id.text()}", "", 200)?
+  if record.id != id.text() || record.mind != c.agent { fail Invalid {} }
+  record
 }
 
 /// Replace only the Markdown body.
 pub fn Client.edit(c: Client, id: std.Uuid, content: str) -> Memory
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  request<Memory>(c, "PATCH", "/v1/memories/${id.text()}", std.json.encode(Edit { content: content.clone() }), 200)?
+  let record = request<Memory>(c, "PATCH", "/v1/memories/${id.text()}", std.json.encode(Edit { content: content.clone() }), 200)?
+  if record.id != id.text() || record.mind != c.agent { fail Invalid {} }
+  record
 }
 
 /// Search the first page in this agent's mind.
@@ -147,11 +214,18 @@ pub fn Client.recall(c: Client, query: str) -> Page
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   let path = "/v1/memories?q="
   std.enc.push_percent(mut path, query, .Component)
-  request<Page>(c, "GET", path, "", 200)?
+  let page = request<Page>(c, "GET", path, "", 200)?
+  for item in page.memories {
+    let _ = std.Uuid.parse(item.id)?
+    if item.mind != c.agent { fail Invalid {} }
+  }
+  page
 }
 
 /// Ask for prompt layers for an event with default budgets.
 pub fn Client.prime(c: Client, text: str) -> Priming
     needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  request<Priming>(c, "POST", "/v1/prime", std.json.encode(Prime { event: Event { text: text.clone() } }), 200)?
+  let result = request<Priming>(c, "POST", "/v1/prime", std.json.encode(Prime { event: Event { text: text.clone() } }), 200)?
+  let _ = std.Uuid.parse(result.decision_id)?
+  result
 }

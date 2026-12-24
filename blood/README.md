@@ -59,3 +59,16 @@ status and raw UTF-8 body, including errors. It accepts only memory v1 paths
 and GET, POST, PUT, DELETE or PATCH. The example's exchange command takes those
 three arguments and prints the status line followed by the body. Use this for
 malformed JSON cases, budgets, discovery and forget. These lack typed methods.
+
+Before each data request the SDK sends an anonymous GET /v1/capabilities.
+It requires protocol 0.1, Priming 0.6-draft and the advertised operation.
+An incompatible peer or unsupported operation stops the call before any
+bearer, agent or content is sent. Each connection checks the kernel peer UID.
+Use a private, stable socket directory across discovery and the data call.
+
+Typed reads and edits verify both mind and requested UUID. Recall checks
+every mind and parses every UUID. Raw exchange leaves body validation to the
+caller. The HTTP subset accepts CRLF, alphanumeric or hyphenated header names,
+one JSON Content-Type and one decimal Content-Length for body responses.
+Run `python3 example/negotiation_test.py "$out/client"` to test incompatible
+peers, malformed frames and wrong identities with synthetic socket replies.
