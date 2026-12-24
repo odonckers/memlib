@@ -13,7 +13,7 @@ categories = ["database-implementations"]
 
 [dependencies]
 # Pin the scoped socket implementation until the next crates.io release.
-botd-memory-server = { git = "https://github.com/odonckers/botd", rev = "3454964f51d157e7598460c45e34587d0b9a8345" }
+botd-memory-server = { git = "https://github.com/odonckers/botd", rev = "65582302424c758eebd4ab4dd0959873c4c03a49" }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

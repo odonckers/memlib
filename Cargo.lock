@@ -26,7 +26,7 @@ dependencies = [
 [[package]]
 name = "botd-memory-server"
 version = "0.2.0"
-source = "git+https://github.com/odonckers/botd?rev=3454964f51d157e7598460c45e34587d0b9a8345#3454964f51d157e7598460c45e34587d0b9a8345"
+source = "git+https://github.com/odonckers/botd?rev=65582302424c758eebd4ab4dd0959873c4c03a49#65582302424c758eebd4ab4dd0959873c4c03a49"
 dependencies = [
  "bytes",
  "http-body-util",
