@@ -76,7 +76,7 @@ def exercise(client, server, root):
         bad = subprocess.run([client, sock, "scout", "exchange", "GET",
                               "/v1/memories\r\nX: bad", ""], timeout=5, capture_output=True)
         assert bad.returncode == 1 and b"framing" in bad.stderr
-        caps = call("capabilities", "-")
+        caps = call("capabilities")
         assert caps["protocol"] == "0.1" and caps["priming"] == "0.6-draft"
         assert "forget" in caps["calls"] and caps["server"]["version"]
         call("remember", "", error="bad_request")
@@ -134,12 +134,12 @@ def exercise(client, server, root):
             assert cleared["kind"] == "fact" and cleared["valid_to"] is None
             assert cleared["subject_ids"] == [] and cleared["channel_id"] == saved["channel_id"]
             call("create", '{"invalid":null}', error="bad_request")
-            archive = call("export", "-")
+            archive = call("export")
             assert len(archive["files"]) == 2
             assert call("import", json.dumps(archive)) == {"imported": 2, "refused": []}
             assert call("read", episode)["payload"] == payload
         else:
-            for args in (("pin", mid), ("export", "-"), ("import", '{"files":[]}'),
+            for args in (("pin", mid), ("export",), ("import", '{"files":[]}'),
                          ("clear", mid), ("create", json.dumps(payload))):
                 call(*args, error="unsupported")
             assert call("read", mid) == edit

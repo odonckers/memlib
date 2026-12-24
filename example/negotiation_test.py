@@ -8,7 +8,8 @@ import sys
 import tempfile
 
 
-def check(client, path, reply, data_reply=None, args=("remember", "private")):
+def check(client, path, reply, data_reply=None, args=("remember", "private"),
+          expected=None, invalid=False):
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(path))
         path.chmod(0o600)
@@ -50,7 +51,12 @@ def check(client, path, reply, data_reply=None, args=("remember", "private")):
                     conn.sendall(data_reply)
             stdout, stderr = proc.communicate(timeout=3)
             assert not select.select([listener], [], [], 0)[0], "unexpected retry"
-            assert proc.returncode and not stdout and b"private" not in stderr
+            if expected is not None:
+                assert proc.returncode == 0 and not stderr and json.loads(stdout) == expected
+            else:
+                assert proc.returncode in (1, 2) and not stdout and b"private" not in stderr
+                if invalid:
+                    assert proc.returncode == 1 and b"framing" in stderr, stderr
     path.unlink()
 
 
@@ -76,13 +82,17 @@ with tempfile.TemporaryDirectory() as home:
                   channel_id=None, subject_ids=[], valid_to=None, source_type="inferred",
                   written_by="agent", recorded_at="2026-01-01T00:00:00Z",
                   updated_at="2026-01-01T00:00:00Z", payload={})
-    for change in (dict(id=uid[:-1]+"0"), dict(mind="chief")):
-        bad = frame(json.dumps(record | change).encode())
-        for args in (("read", uid), ("edit", uid, "private")):
-            check(sys.argv[1], dest, frame(good), bad, args)
-    page = dict(memories=[record | dict(mind="chief")], next=None)
-    check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), ("recall", "private"))
-    check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), ("page", "a&b", "a+b="))
+    check(sys.argv[1], dest, frame(good), args=("capabilities",), expected=valid)
+    for args in (("read", uid), ("edit", uid, "private")):
+        check(sys.argv[1], dest, frame(good), frame(json.dumps(record).encode()), args, expected=record)
+        for change in (dict(id=uid[:-1]+"0"), dict(mind="chief")):
+            bad = frame(json.dumps(record | change).encode())
+            check(sys.argv[1], dest, frame(good), bad, args, invalid=True)
+    for args in (("recall", "private"), ("page", "a&b", "a+b=")):
+        page = dict(memories=[record], next=None)
+        check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), args, expected=page)
+        page["memories"][0] = record | dict(mind="chief")
+        check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), args, invalid=True)
     check(sys.argv[1], dest, frame(good), b"")  # lost write response
     created = frame(json.dumps({"id": uid}).encode(), 201)
     for old, new in [(b"application/json", b"text/plain"), (b"201", b"0201"),
