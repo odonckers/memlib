@@ -1,7 +1,9 @@
 # Embed the Rust store
 
-For the Rust revision used by [botd-mem](https://github.com/odonckers/memd/blob/08adc3d6d0cdd347f2790f8545426431956710a2/Cargo.toml), add this to your Cargo manifest.
-The example uses `serde_json` and `tempfile`.
+Save and read a fact in a temporary store. From a new Cargo binary project
+(`cargo new --bin memory-demo`, then `cd memory-demo`), replace the empty
+`[dependencies]` section in `Cargo.toml` with the following. This pins the
+store revision used by [botd-mem](https://github.com/odonckers/memd/blob/9761596efed86422d43b53c30530c8bc06b42d1d/Cargo.toml).
 
 ```toml
 [dependencies]
@@ -16,6 +18,9 @@ trusted paths, authorize access to each mind and serialize calls. Use
 `prime` for a single mind. Only use `prime_with_person` with explicit
 permission to include the person's memories. For untrusted clients,
 configure [scoped access in memd](https://github.com/odonckers/memd#scoped-memory-access).
+
+Replace `src/main.rs` with this program and run `cargo run`. A successful
+read matches `Use UTC` and the program exits silently with status 0.
 
 ```rust
 use memlib::{Settings, Store, StorePaths, memory::Mind};
@@ -33,13 +38,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-# Development
+## Development
 
 From a standalone checkout, use the [pinned Rust toolchain](https://github.com/odonckers/memlib/blob/main/rust-toolchain.toml).
 Cargo fetches the Git dependencies without a sibling botd checkout.
 
 ```sh
-rustup toolchain install
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
@@ -51,5 +55,4 @@ compatible registry release is available.
 [CI](https://github.com/odonckers/memlib/blob/main/.github/workflows/ci.yml)
 checks Rust on Linux and macOS.
 
-Keep the Markdown tree and priming log together when
-backing up a stopped store.
+For service-owned data follow [backup and restore](https://github.com/odonckers/memd#back-up-and-restore).
