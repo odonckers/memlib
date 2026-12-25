@@ -60,6 +60,18 @@ with tempfile.TemporaryDirectory() as tmp:
     original = file.read_bytes()
     call("edit", mid, "x" * 10000, preexec_fn=interrupt, status=-signal.SIGXFSZ)
     assert file.read_bytes() == original and json.loads(call("list")) == [row]
+    raw = folder / "copy-\udcff.md"
+    raw.write_bytes(original)
+    raw.chmod(0o600)
+    before = set(folder.iterdir())
+    for operation in (("forget", mid), ("pin", mid, "false"), ("edit", mid, "changed"),
+                      ("remember", "another")):
+        call(*operation, status=1)
+        assert file.read_bytes() == raw.read_bytes() == original
+        assert set(folder.iterdir()) == before
+        assert not (folder / "forgotten").exists()
+        assert json.loads(call("read", mid)) == row
+    raw.unlink()
     copy = folder / "copy.MD"
     copy.write_bytes(original)
     copy.chmod(0o600)

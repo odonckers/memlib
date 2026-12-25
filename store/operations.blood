@@ -16,6 +16,7 @@ pub fn Store.remember(db: Store, agent: str, content: str) -> str
     needs { std.os.Libc, std.sys.Clock, std.sys.Random } fails { Invalid, std.os.Errno } {
   if !valid_content(content) { fail Invalid {} }
   let dir = db.mind(agent)?
+  let _ = mutation_entries(dir)?
   let id = std.Uuid.v7()?.text()
   if present("$dir/$id.md")? { fail Invalid {} }
   save(dir, id, markdown(id, timestamp(std.time.wall_ns()), content, false))?
