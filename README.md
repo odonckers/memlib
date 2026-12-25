@@ -1,6 +1,6 @@
 # memlib
 
-[Save a fact and read it by ID](https://github.com/odonckers/memlib/blob/main/blood/README.md#save-and-read-by-id)
+[Save a fact and read it by ID](https://github.com/odonckers/memlib/blob/main/blood/README.md#install-in-a-clean-project)
 with the Blood client. The example checks that the server refuses a
 delete outside the grant and returns the original fact afterward.
 

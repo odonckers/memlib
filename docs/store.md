@@ -55,4 +55,5 @@ compatible registry release is available.
 [CI](https://github.com/odonckers/memlib/blob/main/.github/workflows/ci.yml)
 checks Rust on Linux and macOS.
 
-For service-owned data follow [backup and restore](https://github.com/odonckers/memd#back-up-and-restore).
+For service-owned data, follow [memd’s service instructions](https://github.com/odonckers/memd#use)
+before backing up or restoring a store.
