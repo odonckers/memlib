@@ -1,0 +1,6 @@
+Package {
+  name: "probe"
+  entry: "probe.main"
+  ffi: .Some { value: Ffi { symbols: [] } }
+  deps: [Dep { name: "store", allow_ffi: true, source: .Path { path: ".." } }]
+}

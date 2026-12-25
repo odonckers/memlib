@@ -1,0 +1,76 @@
+namespace store
+
+/// A stored fact with UTC timestamps and its original attribution.
+@derive(std.Json)
+pub struct Fact {
+  id: str, mind: str, content: str, recorded_at: str, updated_at: str,
+  kind: str = "fact", pinned: bool = false, channel_id: Option<str> = .None,
+  subject_ids: Vec<str> = [], valid_to: Option<str> = .None,
+  source_type: str = "inferred", written_by: str = "agent", payload: Map<str, str> = Map.new(),
+}
+
+fn markdown(id: str, recorded: str, content: str, pinned: bool) -> str {
+  let header = "+++\nid = \"$id\"\nkind = \"fact\"\nrecorded_at = $recorded\n"
+  header.push("written_by = \"agent\"\nsource_type = \"inferred\"\npinned = $pinned\nsubject_ids = []\n+++\n")
+  "$header$content\n"
+}
+
+/// A fact with its original timestamp spelling and pin representation.
+pub struct StoredFact { fact: Fact, recorded: std.time.Timestamp, stamp: str, explicit_pin: bool = true }
+
+fn note_markdown(id: str, recorded: str, content: str, pinned: bool, explicit_pin: bool) -> str {
+  let pin = if explicit_pin { "pinned = $pinned\n" } else { "" }
+  "+++\nkind = \"fact\"\nid = \"$id\"\nrecorded_at = $recorded\n${pin}+++\n$content\n"
+}
+
+/// Render the supported header form with replacement content and pin.
+pub fn StoredFact.render(row: StoredFact, content: str, pinned: bool) -> str {
+  if row.fact.written_by == "person" {
+    return note_markdown(row.fact.id, row.stamp, content, pinned, row.explicit_pin || pinned)
+  }
+  markdown(row.fact.id, row.stamp, content, pinned)
+}
+
+/// Decode a supported file against its expected UUID and supplied mind and modification time.
+pub fn parse_fact(file: str, id: str, agent: str, updated: str) -> StoredFact fails { Invalid, std.Malformed } {
+  if std.Uuid.parse(id)?.text() != id { fail Invalid {} }
+  let lines = file.lines()
+  let note = file.starts_with("+++\nkind = \"fact\"\n")
+  if lines.len() < 5 || !lines[3].starts_with("recorded_at = ") { fail Invalid {} }
+  let stamp = lines[3][14..lines[3].len()].clone()
+  let recorded = std.time.parse_rfc3339(stamp)?
+  if !note && lines.len() < 9 { fail Invalid {} }
+  let pin = if note { lines[4].clone() } else { lines[6].clone() }
+  let pinned = pin == "pinned = true"
+  let explicit_pin = pin != "+++"
+  let prefix = if note { note_markdown(id, stamp, "", pinned, explicit_pin) }
+    else { markdown(id, stamp, "", pinned) }
+  let start = prefix.len() - 1
+  if !file.starts_with(prefix[0..start]) || !file.ends_with("\n") || file.len() <= start { fail Invalid {} }
+  let fact = Fact { pinned, id: id.clone(), mind: agent.clone(), recorded_at: timestamp(recorded.ns), updated_at: updated.clone(),
+                    content: file[start..file.len()-1].clone() }
+  if note {
+    fact.written_by = "person"
+    fact.source_type = "user_stated"
+  }
+  StoredFact { fact, recorded, stamp, explicit_pin }
+}
+
+fn timestamp(ns: i64) -> str {
+  let utc = std.time.format_rfc3339(std.time.Timestamp { ns })
+  let base = utc[0..19].clone()
+  let millis = ((ns % 1000000000 + 1000000000) % 1000000000) / 1000000
+  if millis == 0 { return "${base}Z" }
+  let padded = "${millis + 1000}"
+  "$base.${padded[1..4]}Z"
+}
+
+fn declared_fact(file: str, agent: str) -> StoredFact fails { Invalid, std.Malformed } {
+  let lines = file.lines()
+  let pos: u64 = if file.starts_with("+++\nkind = \"fact\"\n") { 2 } else { 1 }
+  if lines.len() <= pos { fail Invalid {} }
+  let fields = lines[pos].split("\"")
+  if fields.len() != 3 { fail Invalid {} }
+  // Validate the complete supported format with its declared ID, not its basename.
+  parse_fact(file, fields[1], agent, "")?
+}
