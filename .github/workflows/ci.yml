@@ -47,3 +47,21 @@ jobs:
           cargo install --locked --git https://github.com/odonckers/memd --rev 5cc8a6a5e36c5c61c9f4ef09e01b665bea3cdd54 --root "$RUNNER_TEMP/reference" botd-mem
           blood build example.main -o "$RUNNER_TEMP/client"
           python3 example/socket_test.py "$RUNNER_TEMP/client" "$RUNNER_TEMP/reference/bin/botd-mem"
+      - name: Verify embedded storage
+        working-directory: store
+        run: |
+          blood check
+          blood test --engine vm
+          blood build probe.main -o "$RUNNER_TEMP/store-probe"
+          python3 verify.py "$RUNNER_TEMP/store-probe"
+      - name: Reopen embedded memories with Blood and Rust
+        run: |
+          rev=9761596efed86422d43b53c30530c8bc06b42d1d
+          memd="$RUNNER_TEMP/memd"
+          git init -q "$memd"
+          git -C "$memd" fetch --quiet --depth 1 https://github.com/odonckers/memd.git "$rev"
+          test "$(git -C "$memd" rev-parse FETCH_HEAD)" = "$rev"
+          git -C "$memd" checkout --quiet --detach FETCH_HEAD
+          (cd "$memd/blood" && blood build -o "$RUNNER_TEMP/blood-memd")
+          PYTHONPATH="$memd/blood" python3 -B store/interop.py \
+            "$RUNNER_TEMP/store-probe" "$RUNNER_TEMP/blood-memd" "$RUNNER_TEMP/reference/bin/botd-mem"
