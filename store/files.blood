@@ -1,5 +1,7 @@
 namespace store
 
+const MAX_MARKDOWN_BYTES: u64 = 1048576
+
 struct Document { bytes: std.bytes.Bytes, updated: str }
 
 fn document(path: str) -> Document needs { std.os.Libc } fails { Invalid, std.os.Errno } {
@@ -9,13 +11,13 @@ fn document(path: str) -> Document needs { std.os.Libc } fails { Invalid, std.os
   let stat = fd.fstat()?
   let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
   if std.sys.stat_uid(stat) != uid || std.sys.stat_mode(stat) != 0o100600 ||
-      std.sys.stat_nlink(stat) != 1 || std.sys.stat_size(stat) > 1048576 { fail Invalid {} }
+      std.sys.stat_nlink(stat) != 1 || std.sys.stat_size(stat) > MAX_MARKDOWN_BYTES.to_i64() { fail Invalid {} }
   let bytes = std.bytes.Bytes.new()
   let chunk = [0u8; 8192]
   loop {
     let n = fd.read(mut chunk)?
     if n == 0 { break }
-    if bytes.len() + n > 1048576 { fail Invalid {} }
+    if bytes.len() + n > MAX_MARKDOWN_BYTES { fail Invalid {} }
     bytes.push_bytes(chunk[0..n])
   }
   let modified = std.sys.stat_mtime(stat)
@@ -57,7 +59,8 @@ fn duplicate_id(dir: str, agent: str, id: str) -> bool needs { std.os.Libc, std.
   false
 }
 
-fn save(dir: str, id: str, body: str) needs { std.os.Libc } fails { std.os.Errno } {
+fn save(dir: str, id: str, body: str) needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  if body.len() > MAX_MARKDOWN_BYTES { fail Invalid {} }
   std.os.replace_file_bytes_with_mode(std.bytes.of_str("$dir/$id.md"), std.bytes.of_str(body), .Synced, 0o600)?
 }
 

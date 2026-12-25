@@ -103,6 +103,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert note.read_text() == header + "+++\nnew\n"
     call("pin", note_id, "true")
     assert note.read_text() == header + "pinned = true\n+++\nnew\n"
+    # A pin can grow an implicit header or expand true to false.
+    for pin, value in (("", "true"), ("pinned = true\n", "false")):
+        prefix = (header + pin + "+++\n").encode()
+        full = prefix + b"x" * (1048575 - len(prefix)) + b"\n"
+        note.write_bytes(full)
+        call("pin", note_id, value, status=1)
+        assert note.read_bytes() == full, note.stat().st_size
+        assert json.loads(call("list")) == [json.loads(call("read", note_id))]
+    note.write_bytes(full[:-2] + b"\n")
+    assert not json.loads(call("pin", note_id, "false"))["pinned"]
+    assert note.stat().st_size == 1048576
     note.write_bytes(b"\xff")
     assert json.loads(call("list")) == []
     call("read", note_id, status=3)
