@@ -1,0 +1,83 @@
+namespace store
+
+/// Unsafe storage, ambiguous data or invalid input.
+pub struct Invalid {}
+/// No readable fact at this identity.
+pub struct Missing {}
+/// Duplicate active identity or occupied archive destination.
+pub struct Conflict {}
+
+/// Exclusive ownership of one private minds directory.
+pub linear struct Store { priv root: str, priv lock: std.os.Fd }
+
+fn present(path: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+  try {
+    let _ = std.os.lstat(path)?
+    true
+  } catch {
+    std.os.Errno { code } if code == std.os.ENOENT => false,
+    _ => ?,
+  }
+}
+
+fn directory(path: str) needs { std.os.Libc } fails { std.os.Errno, Invalid } {
+  if !present(path)? { std.os.mkdir(path, 0o700)? }
+  let st = std.os.lstat(path)?
+  let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
+  if std.sys.stat_uid(st) != uid || std.sys.stat_mode(st) != 0o40700 { fail Invalid {} }
+}
+
+fn check_path(root: str) needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  if !root.starts_with("/") || root.contains("\0") { fail Invalid {} }
+  let path = ""
+  for part in root[1..root.len()].clone().split("/") {
+    if part == "." || part == ".." || part.is_empty() { fail Invalid {} }
+    path.push("/$part")
+    if path != root && (std.sys.stat_mode(std.os.lstat(path)?) & 0o170000) != 0o040000 {
+      fail Invalid {}
+    }
+  }
+}
+
+/// Lock an absolute minds directory, creating its final component if absent.
+pub fn open(root: str) -> Store needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  check_path(root)?
+  directory(root)?
+  let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow()
+  let lock = std.os.open(root, flags, 0)?
+  try {
+    std.os.flock(lock, .ExclusiveNonBlocking)?
+  } catch {
+    std.os.Errno { code } => { std.os.close_quiet(move lock); fail std.os.Errno { code } },
+  }
+  Store { root: root.clone(), lock: move lock }
+}
+
+/// Release the directory lock. Defer this immediately after open.
+pub fn Store.close(move db: Store) needs { std.os.Libc } {
+  let Store { root, lock } = move db
+  std.os.close_quiet(move lock)
+}
+
+fn valid_agent(name: str) -> bool {
+  if name.is_empty() || name.len() > 64 || name == "person" { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if !std.text.is_ascii_digit(b) && !std.text.is_ascii_lower(b) && b != 45 { return false }
+  }
+  true
+}
+
+fn Store.mind(db: Store, agent: str) -> str needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  if !valid_agent(agent) { fail Invalid {} }
+  check_path(db.root)?
+  let held = db.lock.fstat()?
+  let current = std.os.lstat(db.root)?
+  if std.sys.stat_dev(held) != std.sys.stat_dev(current) ||
+      std.sys.stat_ino(held) != std.sys.stat_ino(current) || std.sys.stat_mode(current) != 0o40700 {
+    fail Invalid {}
+  }
+  let dir = "${db.root}/$agent"
+  directory(dir)?
+  dir
+}

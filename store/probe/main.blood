@@ -1,0 +1,32 @@
+namespace probe
+
+// A separate consumer exercises the public API in a native process.
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Env } {
+  let args = std.os.args()
+  if args.len() < 3 { return 2 }
+  try {
+    let db = store.open(args[0])?
+    defer db.close()
+    let mind = args[1]
+    let result = match args[2] {
+      "hold" => {
+        std.sys.Stdio.write_out(std.bytes.of_str("ready\n"))?
+        let _ = std.sys.Stdio.read_all_bytes(1)?
+        "closed"
+      },
+      "list" => std.json.encode(db.list(mind)?),
+      "remember" => db.remember(mind, args[3])?,
+      "read" => std.json.encode(db.read(mind, args[3])?),
+      "edit" => std.json.encode(db.edit(mind, args[3], args[4])?),
+      "pin" => std.json.encode(db.pin(mind, args[3], args[4] == "true")?),
+      "forget" => { db.forget(mind, args[3])?; "null" },
+      _ => { return 2 },
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("$result\n"))?
+    0
+  } catch {
+    store.Missing {} => 3,
+    store.Conflict {} => 4,
+    _ => 1,
+  }
+}

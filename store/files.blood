@@ -1,0 +1,94 @@
+namespace store
+
+const MAX_MARKDOWN_BYTES: u64 = 1048576
+
+struct Document { bytes: std.bytes.Bytes, updated: str }
+
+fn document(path: str) -> Document needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+  let fd = std.os.open(path, flags, 0)?
+  defer std.os.close_quiet(move fd)
+  let stat = fd.fstat()?
+  let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
+  if std.sys.stat_uid(stat) != uid || std.sys.stat_mode(stat) != 0o100600 ||
+      std.sys.stat_nlink(stat) != 1 || std.sys.stat_size(stat) > MAX_MARKDOWN_BYTES.to_i64() { fail Invalid {} }
+  let bytes = std.bytes.Bytes.new()
+  let chunk = [0u8; 8192]
+  loop {
+    let n = fd.read(mut chunk)?
+    if n == 0 { break }
+    if bytes.len() + n > MAX_MARKDOWN_BYTES { fail Invalid {} }
+    bytes.push_bytes(chunk[0..n])
+  }
+  let modified = std.sys.stat_mtime(stat)
+  let updated = timestamp(modified.sec * 1000000000 + modified.nsec)
+  Document { bytes: move bytes, updated: move updated }
+}
+
+fn load(dir: str, agent: str, id: str) -> Option<StoredFact> needs { std.os.Libc }
+    fails { std.os.Errno, Invalid } {
+  let doc = document("$dir/$id.md")?
+  let text: Option<str> = try doc.bytes.to_str()
+  let .Some(file) = text else { return .None }
+  let row: Option<StoredFact> = try parse_fact(file, id, agent, doc.updated)
+  row
+}
+
+fn declared_id(path: str, agent: str) -> str needs { std.os.Libc }
+    fails { std.os.Errno, Invalid, std.Malformed } {
+  let doc = document(path)?
+  let row = declared_fact(doc.bytes.to_str()?, agent)?
+  row.fact.id
+}
+
+// Fs.list silently omits names that cannot be represented as UTF-8.
+fn mutation_entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { std.os.Errno, Invalid } {
+  let listing = std.os.list_dir_lossless(dir)?
+  if !listing.invalid.is_empty() { fail Invalid {} }
+  listing.entries
+}
+
+fn duplicate_id(dir: str, agent: str, id: str) -> bool needs { std.os.Libc }
+    fails { std.os.Errno, Invalid } {
+  let seen = false
+  let unknown = false
+  for entry in mutation_entries(dir)? {
+    if entry.name.starts_with(".") || !std.text.lower(entry.name).ends_with(".md") { continue }
+    let row: Option<str> = try declared_id("$dir/${entry.name}", agent)
+    // A known conflict takes precedence regardless of directory iteration order.
+    let .Some(declared) = row else { unknown = true; continue }
+    if declared == id {
+      if seen { return true }
+      seen = true
+    }
+  }
+  if unknown { fail Invalid {} }
+  false
+}
+
+fn save(dir: str, id: str, body: str) needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  if body.len() > MAX_MARKDOWN_BYTES { fail Invalid {} }
+  std.os.replace_file_bytes_with_mode(std.bytes.of_str("$dir/$id.md"), std.bytes.of_str(body), .Synced, 0o600)?
+}
+
+/// Rescan one mind, newest recorded instant first, then descending UUID.
+pub fn Store.list(db: Store, agent: str) -> Vec<Fact> needs { std.os.Libc, std.sys.Fs }
+    fails { std.os.Errno, Invalid, std.sys.IoError } {
+  let dir = db.mind(agent)?
+  let stored = Vec.new<StoredFact>()
+  for entry in std.sys.Fs.list(dir)? {
+    if entry.name.ends_with(".md") {
+      let id = entry.name[0..entry.name.len()-3].clone()
+      if load(dir, agent, id)? is .Some(row) { stored.push(move row) }
+    }
+  }
+  // Match memlib Store::list. Fractions and offsets can spell one instant differently.
+  stored.sort_by(|a, b| {
+    if a.recorded.ns > b.recorded.ns { .Less }
+    else if a.recorded.ns < b.recorded.ns { .Greater }
+    else { std.text.cmp(b.fact.id, a.fact.id) }
+  })
+  let records = Vec.new<Fact>()
+  for entry in move stored { records.push(move entry.fact) }
+  records
+}
