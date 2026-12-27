@@ -2,9 +2,9 @@ namespace example
 
 fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
     needs { std.os.Libc, std.sys.Stdio }
-    fails { std.sys.IoError, memlib.Invalid, memlib.Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+    fails { std.sys.IoError, memlib.Timeout, memlib.Invalid, memlib.Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   if args.len() < 3 { fail memlib.Invalid {} }
-  if args.len() == 3 && args[2] != "capabilities" && args[2] != "export" && args[2] != "dream" {
+  if args.len() == 3 && args[2] != "capabilities" && args[2] != "export" && args[2] != "dream" && args[2] != "working-self" {
     fail memlib.Invalid {}
   }
   let c = if credentials is .Some(path) {
@@ -98,8 +98,13 @@ fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
       std.json.encode(c.dream()?)
     },
     "working-self" => {
-      if args.len() != 4 { fail memlib.Invalid {} }
-      std.json.encode(c.set_working_self(std.json.decode<Vec<str>>(args[3])?)?)
+      if args.len() == 3 {
+        std.json.encode(c.working_self()?)
+      } else if args.len() == 4 {
+        std.json.encode(c.set_working_self(std.json.decode<Vec<str>>(args[3])?)?)
+      } else {
+        fail memlib.Invalid {}
+      }
     },
     _ => fail memlib.Invalid {},
   }
@@ -116,6 +121,10 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
     memlib.Rejection { code, message } => {
       std.sys.Stdio.eprintln("$code: $message")
       2
+    },
+    memlib.Timeout {} => {
+      std.sys.Stdio.eprintln("Memory request timed out.")
+      1
     },
     memlib.Invalid {} => {
       std.sys.Stdio.eprintln("Check endpoint, credentials, agent, operation, arguments and HTTP framing.")
