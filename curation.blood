@@ -5,6 +5,8 @@ pub struct NewMemory {
   kind: str, content: str, channel_id: Option<str> = .None,
   subject_ids: Option<Vec<str>> = .None, valid_to: Option<str> = .None,
   source_type: Option<str> = .None, payload: Option<Map<str, std.json.Value>> = .None,
+  trigger: Option<Vec<str>> = .None, audience_id: Option<str> = .None,
+  cues: Option<Cues> = .None,
 }
 
 fn create_body(input: NewMemory) -> str {
@@ -17,6 +19,9 @@ fn create_body(input: NewMemory) -> str {
   out.field_opt("valid_to", input.valid_to)
   out.field_opt("source_type", input.source_type)
   out.field_opt("payload", input.payload)
+  out.field_opt("trigger", input.trigger)
+  out.field_opt("audience_id", input.audience_id)
+  out.field_opt("cues", input.cues)
   out.end_object()
   out.finish()
 }

@@ -71,13 +71,49 @@ test "credential documents bind to one exact destination" {
   assert rejected is .None
 }
 
-test "ignore additional memory fields" {
-  let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"pinned\":false,\"channel_id\":null,\"subject_ids\":[],\"valid_to\":null,\"source_type\":\"inferred\",\"written_by\":\"agent\",\"recorded_at\":\"t\",\"updated_at\":\"t\",\"payload\":{\"nested\":[1,true]},\"future\":true}")?
-  assert m.content == "tea"
+fn v1_memory() -> str {
+  "{\"id\":\"01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f\",\"mind\":\"scout\",\"kind\":\"fact\",\"content\":\"tea\",\"pinned\":false,\"channel_id\":null,\"subject_ids\":[],\"valid_to\":null,\"source_type\":\"inferred\",\"written_by\":\"agent\",\"recorded_at\":\"t\",\"updated_at\":\"t\",\"payload\":{\"nested\":[1,true]}}"
+}
+
+test "decode a 13-key v1 memory with Phase 3 defaults" {
+  let m = std.json.decode<Memory>(v1_memory())?
+  assert m.content == "tea" && m.status == "active" && m.salience == 0.0 && m.stability == 1.0
+  assert m.last_reviewed_day == 0 && m.use_count == 0 && m.gist is .None
+  assert m.supersedes is .None && m.superseded_by is .None && m.change_reason is .None
+  assert !m.change_note && m.trigger.is_empty() && m.success_count == 0 && m.failure_count == 0
+  assert m.derived_from.is_empty() && m.audience_id is .None
+  assert m.cues.who.is_empty() && m.cues.where_at.is_empty() && m.cues.task.is_empty()
+  assert m.cues.entities.is_empty() && m.cues.topic.is_empty()
+}
+
+test "read and create preserve all cue fields under their wire names" {
+  let fields = "{\"who\":[\"Alice\"],\"where\":[\"kitchen\"],\"task\":[\"brew\"],\"entities\":[\"kettle\"],\"topic\":[\"tea\"]}"
+  let m = std.json.decode<Memory>(v1_memory().replace("\"payload\":", "\"cues\":$fields,\"payload\":"))?
+  assert m.cues.who[0] == "Alice" && m.cues.where_at[0] == "kitchen" && m.cues.task[0] == "brew"
+  assert m.cues.entities[0] == "kettle" && m.cues.topic[0] == "tea"
+  assert create_body(NewMemory { kind: "fact", content: "tea", cues: .Some(m.cues) }) ==
+    "{\"kind\":\"fact\",\"content\":\"tea\",\"cues\":$fields}"
+}
+
+test "decode Phase 3 memory fields and ignore future fields" {
+  let fields = "\"status\":\"faded\",\"salience\":0.5,\"stability\":2.5,\"last_reviewed_day\":7,\"use_count\":5,"
+  fields.push("\"gist\":\"tea\",\"supersedes\":\"before\",\"superseded_by\":\"after\",\"change_reason\":\"new taste\",")
+  fields.push("\"change_note\":true,\"trigger\":[\"break\"],\"success_count\":3,\"failure_count\":1,")
+  fields.push("\"derived_from\":[\"source\"],\"audience_id\":\"scout\",\"future\":true")
+  let m = std.json.decode<Memory>(v1_memory().replace("\"payload\":", "$fields,\"payload\":"))?
+  assert m.status == "faded" && m.salience == 0.5 && m.stability == 2.5
+  assert m.last_reviewed_day == 7 && m.use_count == 5 && (m.gist ?? "") == "tea"
+  assert (m.supersedes ?? "") == "before" && (m.superseded_by ?? "") == "after"
+  assert (m.change_reason ?? "") == "new taste" && m.change_note && m.trigger[0] == "break"
+  assert m.success_count == 3 && m.failure_count == 1
+  assert m.derived_from[0] == "source" && (m.audience_id ?? "") == "scout"
 }
 
 test "absent creation fields and explicit edit clearing" {
   assert create_body(NewMemory { kind: "fact", content: "tea" }) == "{\"kind\":\"fact\",\"content\":\"tea\"}"
+  assert create_body(NewMemory {
+    kind: "skill", content: "tea", trigger: .Some(["break"]), audience_id: .Some("scout"),
+  }) == "{\"kind\":\"skill\",\"content\":\"tea\",\"trigger\":[\"break\"],\"audience_id\":\"scout\"}"
   assert patch_body(Patch { valid_to: .Clear }) == "{\"valid_to\":null}"
   assert patch_body(Patch { kind: .Some("trait") }) == "{\"kind\":\"trait\"}"
   assert patch_body(Patch { channel_id: .Clear, source_type: .Some("user_stated") }) == "{\"channel_id\":null,\"source_type\":\"user_stated\"}"
@@ -106,4 +142,60 @@ test "Priming carries channel, event, cache and all layer budgets" {
   assert cursor.field("budget")?.field("cued")?.as_u64()? == 0
   assert cursor.field("budget")?.field("standing")?.as_u64()? == 1500
   assert cursor.field("budget")?.field("recent")?.as_u64()? == 500
+}
+
+test "Priming omits absent goals and sends explicit goals" {
+  let event = Event { text: "tea" }
+  assert !prime_body(PrimeRequest { event: event.clone() }).contains("\"goals\"")
+  assert prime_body(PrimeRequest { event: event.clone(), goals: .Some(["tea"]) }).ends_with(",\"goals\":[\"tea\"]}")
+  assert prime_body(PrimeRequest { event, goals: .Some([]) }).ends_with(",\"goals\":[]}")
+}
+
+test "project Phase 3 request bodies" {
+  assert supersede_body(SupersedeRequest { content: "tea", reason: "taste" }) ==
+    "{\"content\":\"tea\",\"reason\":\"taste\"}"
+  assert supersede_body(SupersedeRequest { content: "tea", reason: "taste", kind: .Some("skill") }) ==
+    "{\"content\":\"tea\",\"reason\":\"taste\",\"kind\":\"skill\"}"
+  assert supersede_body(SupersedeRequest { content: "tea", reason: "taste", trigger: .Some(["brew"]) }) ==
+    "{\"content\":\"tea\",\"reason\":\"taste\",\"trigger\":[\"brew\"]}"
+  assert supersede_body(SupersedeRequest { content: "tea", reason: "taste", trigger: .Some([]) }) ==
+    "{\"content\":\"tea\",\"reason\":\"taste\",\"trigger\":[]}"
+  for outcome in ["used", "confirmed", "corrected", "succeeded", "failed"] {
+    assert std.json.encode(UseRequest { outcome: outcome.clone() }) == "{\"outcome\":\"$outcome\"}"
+  }
+  assert std.json.encode(TriggerRequest { situation: "time for \"tea\"" }) ==
+    "{\"situation\":\"time for \\\"tea\\\"\"}"
+  assert std.json.encode(DreamRequest {}) == "{}"
+  assert std.json.encode(GoalsRequest { goals: ["tea", "cake"] }) == "{\"goals\":[\"tea\",\"cake\"]}"
+  assert std.json.encode(GoalsRequest { goals: [] }) == "{\"goals\":[]}"
+}
+
+test "working-self read and write negotiate distinct capabilities" {
+  assert operation("GET", "/v1/working-self")? == "list"
+  assert operation("POST", "/v1/triggers")? == "prime"
+  assert operation("POST", "/v1/working-self")? == "edit"
+  assert (try operation("DELETE", "/v1/working-self")).is_err()
+}
+
+test "decode all five Phase 3 responses" {
+  let record = v1_memory()
+  let id = "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
+  let previous = "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"
+  let note = "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e91"
+  let change_record = record.replace(id, note)
+  let superseded = "{\"id\":\"$id\",\"superseded_id\":\"$previous\",\"change_note_id\":\"$note\","
+  superseded.push("\"memory\":$record,\"change_note\":$change_record}")
+  let reply = std.json.decode<Superseded>(superseded)?
+  assert reply.id == id && reply.superseded_id == previous && reply.change_note_id == note
+  assert reply.memory.id == id && reply.change_note.id == note
+  let used = std.json.decode<Memory>(record)?
+  assert used.id == id && used.mind == "scout"
+  let triggers = std.json.decode<TriggerResult>("{\"fired\":[$record]}")?
+  assert triggers.fired.len() == 1 && triggers.fired[0].id == id
+  let dream = std.json.decode<DreamResult>(
+    "{\"faded_ids\":[\"$previous\"],\"consolidated_ids\":[\"$id\"],\"skipped_protected\":2,\"active_day\":7}")?
+  assert dream.faded_ids[0] == previous && dream.consolidated_ids[0] == id
+  assert dream.skipped_protected == 2 && dream.active_day == 7
+  let working = std.json.decode<WorkingSelf>("{\"agent\":\"scout\",\"goals\":[\"tea\"]}")?
+  assert working.agent == "scout" && working.goals[0] == "tea"
 }

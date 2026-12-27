@@ -43,5 +43,6 @@ Keep implementation details out of the map. Name only public SDK operations, CLI
 
 - [Connect and discover](./connect-and-discover.md) covers anonymous and scoped connections, capability discovery, explicit bearer tokens, and credentials-file authentication.
 - [Typed memory calls](./typed-memory-calls.md) covers `remember`, `read`, `recall`, pagination, `edit`, `pin`, `unpin`, cross-agent isolation, and `forget`.
+- [Phase 3 memory model](./memory-model.md) covers supersession, use feedback, triggers, dreaming, and working-self goals.
 - [Priming client](./priming-client.md) covers `prime`, standing hash caching via `cached` (`prime_with`), and zero-budget omission reporting.
 - [Failure modes](./failure-modes.md) covers `forbidden`, `not_found`, `bad_request`, invalid credentials files, conflicting auth configuration, and framing rejection.

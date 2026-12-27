@@ -4,7 +4,9 @@ fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
     needs { std.os.Libc, std.sys.Stdio }
     fails { std.sys.IoError, memlib.Invalid, memlib.Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   if args.len() < 3 { fail memlib.Invalid {} }
-  if args.len() == 3 && args[2] != "capabilities" && args[2] != "export" { fail memlib.Invalid {} }
+  if args.len() == 3 && args[2] != "capabilities" && args[2] != "export" && args[2] != "dream" {
+    fail memlib.Invalid {}
+  }
   let c = if credentials is .Some(path) {
     if token is .Some(_) { fail memlib.Invalid {} }
     memlib.with_endpoint_credentials(args[0], args[1], path)?
@@ -39,12 +41,16 @@ fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
       std.json.encode(c.read(id)?)
     },
     "create" => {
+      if args.len() > 5 { fail memlib.Invalid {} }
       let payload = std.json.decode<Map<str, std.json.Value>>(args[3])?
+      let cues: Option<memlib.Cues> = if args.len() == 5 {
+        .Some(std.json.decode<memlib.Cues>(args[4])?)
+      } else { .None }
       std.json.encode(c.create(memlib.NewMemory { kind: "episode", content: "Orchard harvest",
         channel_id: .Some("01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"),
         subject_ids: .Some(["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"]),
         valid_to: .Some("2035-01-01T00:00:00Z"),
-        source_type: .Some("conversation"), payload: .Some(payload) })?)
+        source_type: .Some("conversation"), payload: .Some(payload), cues })?)
     },
     "clear" => std.json.encode(c.patch(std.Uuid.parse(args[3])?, memlib.Patch {
       kind: .Some("fact"), valid_to: .Clear, subject_ids: .Some([]),
@@ -66,6 +72,34 @@ fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
     "edit" => {
       if args.len() != 5 { fail memlib.Invalid {} }
       std.json.encode(c.edit(std.Uuid.parse(args[3])?, args[4])?)
+    },
+    "supersede" => {
+      if args.len() != 6 && args.len() != 7 { fail memlib.Invalid {} }
+      let id = std.Uuid.parse(args[3])?
+      if args.len() == 7 {
+        std.json.encode(c.supersede_with(id, memlib.SupersedeRequest {
+          content: args[4].clone(), reason: args[5].clone(),
+          trigger: .Some(std.json.decode<Vec<str>>(args[6])?),
+        })?)
+      } else {
+        std.json.encode(c.supersede(id, args[4], args[5])?)
+      }
+    },
+    "use" => {
+      if args.len() != 5 { fail memlib.Invalid {} }
+      std.json.encode(c.record_use(std.Uuid.parse(args[3])?, args[4])?)
+    },
+    "triggers" => {
+      if args.len() != 4 { fail memlib.Invalid {} }
+      std.json.encode(c.triggers(args[3])?)
+    },
+    "dream" => {
+      if args.len() != 3 { fail memlib.Invalid {} }
+      std.json.encode(c.dream()?)
+    },
+    "working-self" => {
+      if args.len() != 4 { fail memlib.Invalid {} }
+      std.json.encode(c.set_working_self(std.json.decode<Vec<str>>(args[3])?)?)
     },
     _ => fail memlib.Invalid {},
   }
