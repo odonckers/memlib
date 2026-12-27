@@ -34,10 +34,10 @@ jobs:
           archive="${{ matrix.archive }}"
           curl --fail --location --retry 3 -o "$archive" \
             "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive"
-          if command -v sha256sum >/dev/null 2>&1; then
-            echo "${{ matrix.sha256 }}  $archive" | sha256sum --check
+          if command -v shasum >/dev/null 2>&1; then
+            echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c
           else
-            echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 --check
+            echo "${{ matrix.sha256 }}  $archive" | sha256sum -c -
           fi
           mkdir -p blood-sdk
           tar -xzf "$archive" -C blood-sdk
