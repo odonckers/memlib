@@ -2,7 +2,7 @@
 
 `memlib` is the Blood (`0.0.22`) connector and query SDK for [memd](https://github.com/odonckers/memd). It sends typed Memory `0.1` and Priming `0.6-draft` requests over an owner-only Unix socket or over TCP to a remote `memd`, such as on a NAS. `memd` owns memory IDs, Markdown files, search indexes, locks, and access grants. `memlib` has no local storage, index, or cache.
 
-[Save and read by ID](#save-and-read-by-id) · [Connect](#connect) · [Calls](#calls) · [Priming](#priming) · [Error handling](#error-handling) · [Architecture](docs/architecture.md) · [Verify](#verify)
+[Save and read by ID](#save-and-read-by-id) · [Connect](#connect) · [Calls](#calls) · [Memory model](#memory-model) · [Priming](#priming) · [Error handling](#error-handling) · [Architecture](docs/architecture.md) · [Verify](#verify)
 
 ## Save and read by ID
 
@@ -139,7 +139,7 @@ Keep the `Saved.id` returned by `remember` or `create`, parse it with `std.Uuid.
 | Client method | Result and behavior |
 | --- | --- |
 | `capabilities()` | Protocol versions, server name and version, and advertised operations |
-| `remember(kind, content)`, `create(NewMemory)` | Server-assigned UUID in `Saved.id`. `NewMemory` adds optional `channel_id`, `subject_ids`, `valid_to`, `source_type`, and `payload`. |
+| `remember(kind, content)`, `create(NewMemory)` | Server-assigned UUID in `Saved.id`. `NewMemory` supports optional `channel_id`, `subject_ids`, `valid_to`, `source_type`, `payload`, `trigger`, `audience_id`, and `cues`. |
 | `read(id)`, `edit(id, content)`, `patch(id, Patch)` | Full `Memory` record verified against the requested `id` and `agent`. Set `valid_to: .Clear` in `Patch` to remove expiry. |
 | `recall(text)`, `list(Query)` | One `Page` of records plus optional opaque `next` cursor. Omit `q` for chronological order and pass `next` back as `Query.cursor`. |
 | `pin(id, bool)`, `forget(id)` | `pin` returns the updated `Memory` and verifies `pinned` matches the request. `forget` expects an empty HTTP `204`. |
@@ -147,9 +147,21 @@ Keep the `Saved.id` returned by `remember` or `create`, parse it with `std.Uuid.
 | `export_files()`, `import_files(Archive)` | Markdown `Document` payloads or `Imported` counts and per-file refusals. Treat exported paths as untrusted data. `memlib` never opens them. |
 | `exchange(method, path, body)` | Raw HTTP `Response { status, body }` for Memory v1 routes, including server error replies. |
 
+## Memory model
+
+These methods send requests to a `memd` that supports the corresponding Phase 3 routes. Existing 13-field v1 replies still decode; fields omitted by the server receive their `Memory` defaults.
+
+| Client method | Example CLI subcommand | Result |
+| --- | --- | --- |
+| `supersede(id, content, reason)` | `supersede <id> <content> <reason> [trigger-json]` | `Superseded`: replacement and change-note memories, with their IDs and the prior memory ID. Use `supersede_with(id, SupersedeRequest)` to specify a replacement kind or trigger list. Omit the list to inherit it; pass `[]` to clear it. |
+| `record_use(id, outcome)` | `use <id> <outcome>` | Updated `Memory`. Outcomes are `used`, `confirmed`, `corrected`, `succeeded`, and `failed`; `memd` validates the outcome. |
+| `triggers(situation)` | `triggers <situation>` | `TriggerResult` containing the `fired` memories from the caller's mind. |
+| `dream()` | `dream` | `DreamResult` with `faded_ids`, `consolidated_ids`, `skipped_protected`, and `active_day`. |
+| `set_working_self(goals)` | `working-self '["goal"]'` | `WorkingSelf` with the agent and its goals. An empty array clears the goals. Use `exchange("GET", "/v1/working-self", "")` to read the current goals. |
+
 ## Priming
 
-Use `prime(text)` for default budgets or `prime_with(PrimeRequest)` to supply an `Event`, optional `channel_id`, per-layer `Budget` (`standing`, `cued`, `recent`), and `standing_hash`.
+Use `prime(text)` for default budgets or `prime_with(PrimeRequest)` to supply an `Event`, optional `channel_id`, per-layer `Budget` (`standing`, `cued`, `recent`), `standing_hash`, or `goals` on Phase 3 servers.
 
 When `standing.unchanged` is `true`, `memlib` verifies that the returned `standing.hash` matches your requested `standing_hash` and that `standing.text` and `standing.items` are omitted on the wire. Reuse your cached standing text for that hash. Keep `decision_id` and item `ref` values with the turn when recording provenance.
 
@@ -188,5 +200,7 @@ To point `example/verify.sh` at a prebuilt `memd` binary, pass `MEMD_BIN`:
 ```sh
 MEMD_BIN=/path/to/memd bash example/verify.sh
 ```
+
+The socket tests require a Phase 3B daemon. To test a local build, run `MEMD_BIN=/path/to/phase-3b-memd bash example/verify.sh`.
 
 [Memory protocol](https://botd.sh/specs/memory) · [Priming](https://botd.sh/specs/priming) · [MIT license](LICENSE)

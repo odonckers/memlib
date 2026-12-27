@@ -18,6 +18,15 @@ pub struct Rejection { code: str, message: str }
 @derive(std.Json)
 pub struct Saved { id: str }
 
+/// Structured recall cues on a memory.
+@derive(std.Json)
+pub struct Cues {
+  who: Vec<str> = [],
+  @std.Json(rename: "where")
+  where_at: Vec<str> = [],
+  task: Vec<str> = [], entities: Vec<str> = [], topic: Vec<str> = [],
+}
+
 /// A memory returned by read, edit and recall.
 @derive(std.Json)
 pub struct Memory {
@@ -25,6 +34,12 @@ pub struct Memory {
   channel_id: Option<str>, subject_ids: Vec<str>, valid_to: Option<str>,
   source_type: str, written_by: str, recorded_at: str, updated_at: str,
   payload: Map<str, std.json.Value>,
+  status: str = "active", salience: f64 = 0.0, stability: f64 = 1.0,
+  last_reviewed_day: u64 = 0, use_count: u64 = 0, gist: Option<str> = .None,
+  supersedes: Option<str> = .None, superseded_by: Option<str> = .None,
+  change_reason: Option<str> = .None, change_note: bool = false,
+  trigger: Vec<str> = [], success_count: u64 = 0, failure_count: u64 = 0,
+  derived_from: Vec<str> = [], audience_id: Option<str> = .None, cues: Cues = Cues {},
 }
 
 /// A ranked page from the caller's mind.
@@ -152,11 +167,18 @@ fn operation(method: str, path: str) -> str fails { Invalid } {
   if route == "/v1/prime" && method == "POST" { return "prime" }
   if route == "/v1/export" && method == "GET" { return "export" }
   if route == "/v1/import" && method == "POST" { return "import" }
+  if route == "/v1/triggers" && method == "POST" { return "prime" }
+  if route == "/v1/dream" && method == "POST" { return "edit" }
+  if route == "/v1/working-self" {
+    if method == "GET" { return "list" }
+    if method == "POST" { return "edit" }
+  }
   if route == "/v1/memories" {
     if method == "GET" { return "list" }
     if method == "POST" { return "remember" }
   }
   if route.starts_with("/v1/memories/") {
+    if method == "POST" && (route.ends_with("/supersede") || route.ends_with("/use")) { return "edit" }
     if route.ends_with("/pin") && (method == "PUT" || method == "DELETE") { return "pin" }
     if method == "GET" { return "read" }
     if method == "PATCH" { return "edit" }

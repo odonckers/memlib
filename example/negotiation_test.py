@@ -13,6 +13,11 @@ import time
 TOKEN = "ab"*32
 DISCOVERY = (b"GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\n"
              b"Connection: close\r\n\r\n")
+CUE_DEFAULTS = {"who": [], "where": [], "task": [], "entities": [], "topic": []}
+MEMORY_DEFAULTS = dict(status="active", salience=0.0, stability=1.0, last_reviewed_day=0,
+                       use_count=0, gist=None, supersedes=None, superseded_by=None,
+                       change_reason=None, change_note=False, trigger=[], success_count=0,
+                       failure_count=0, derived_from=[], audience_id=None, cues=CUE_DEFAULTS)
 
 
 @contextmanager
@@ -46,7 +51,7 @@ def read_head(conn):
 
 
 def check(client, path, reply, data_reply=None, args=("remember", "private"),
-          expected=None, invalid=False, auth="token"):
+          expected=None, invalid=False, auth="token", request=None, error=None):
     with endpoint(path) as (listener, target), tempfile.TemporaryDirectory() as home:
         env = {}
         if auth == "token":
@@ -77,6 +82,10 @@ def check(client, path, reply, data_reply=None, args=("remember", "private"),
                         assert head.startswith(b"GET /v1/memories?limit=1&q=a%26b&kind=fact&cursor=a%2Bb%3D HTTP/1.1")
                     if args[0] == "remember":
                         assert json.loads(body) == {"kind": "fact", "content": "private"}
+                    if request is not None:
+                        route, payload = request
+                        assert head.split(b"\r\n", 1)[0] == f"POST {route} HTTP/1.1".encode()
+                        assert len(body) == length and json.loads(body) == payload
                     conn.sendall(data_reply)
             stdout, stderr = proc.communicate(timeout=3)
             assert not select.select([listener], [], [], 0)[0], "unexpected retry"
@@ -86,6 +95,8 @@ def check(client, path, reply, data_reply=None, args=("remember", "private"),
                 assert proc.returncode in (1, 2) and not stdout and b"private" not in stderr
                 if invalid:
                     assert proc.returncode == 1 and b"framing" in stderr, stderr
+                if error:
+                    assert proc.returncode == 2 and stderr.startswith(error.encode() + b":"), stderr
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -100,11 +111,75 @@ def frame(data, status=200, extra=b""):
             f"Content-Length: {len(data)}\r\n").encode() + extra + b"\r\n" + data
 
 
+def phase3(client, dest, caps, record):
+    uid = record["id"]
+    replacement_id = uid[:-1] + "0"
+    note_id = uid[:-1] + "1"
+    content, reason = 'New "tea" — café', "Changed taste\n"
+    replacement = record | dict(id=replacement_id, content=content, supersedes=uid)
+    note = record | dict(id=note_id, change_note=True, change_reason=reason)
+    superseded = dict(id=replacement_id, superseded_id=uid, change_note_id=note_id,
+                      memory=replacement, change_note=note)
+    skill = record | dict(kind="skill", trigger=["tea break"], success_count=2,
+                          cues={"who": ["Alice"], "where": ["kitchen"]})
+    projected_skill = MEMORY_DEFAULTS | skill | dict(cues=CUE_DEFAULTS | skill["cues"])
+    used = record | dict(use_count=3, success_count=1, salience=0.5, stability=2.5)
+    dream = dict(faded_ids=[uid], consolidated_ids=[replacement_id],
+                 skipped_protected=1, active_day=7)
+    goals = ["brew tea", 'buy "cake"']
+    working = dict(agent="scout", goals=goals)
+
+    operations = [
+        ("edit", ("supersede", uid, content, reason), f"/v1/memories/{uid}/supersede",
+         dict(content=content, reason=reason), 201, superseded,
+         superseded | dict(memory=MEMORY_DEFAULTS | replacement, change_note=MEMORY_DEFAULTS | note)),
+        ("edit", ("use", uid, "succeeded"), f"/v1/memories/{uid}/use",
+         dict(outcome="succeeded"), 200, used, MEMORY_DEFAULTS | used),
+        ("prime", ("triggers", 'take a "tea break"'), "/v1/triggers",
+         dict(situation='take a "tea break"'), 200, dict(fired=[skill]), dict(fired=[projected_skill])),
+        ("edit", ("dream",), "/v1/dream", {}, 200, dream, dream),
+        ("edit", ("working-self", json.dumps(goals)), "/v1/working-self",
+         dict(goals=goals), 200, working, working),
+    ]
+    hello = frame(json.dumps(caps).encode())
+    for operation, args, route, payload, status, reply, expected in operations:
+        check(client, dest, hello, frame(json.dumps(reply).encode(), status), args,
+              expected=expected, request=(route, payload))
+        partial = caps | dict(calls=[name for name in caps["calls"] if name != operation])
+        check(client, dest, frame(json.dumps(partial).encode()), args=args, error="unsupported")
+        wrong_status = 200 if status == 201 else 201
+        check(client, dest, hello, frame(json.dumps(reply).encode(), wrong_status), args,
+              request=(route, payload))
+
+    invalid_replies = [
+        (0, superseded | dict(memory=replacement | dict(mind="chief"))),
+        (0, superseded | dict(change_note=note | dict(mind="chief"))),
+        (0, superseded | dict(superseded_id=note_id)),
+        (0, superseded | dict(memory=replacement | dict(id=uid))),
+        (0, superseded | dict(change_note=note | dict(id=uid))),
+        (1, used | dict(mind="chief")),
+        (1, used | dict(id=replacement_id)),
+        (2, dict(fired=[skill, skill | dict(mind="chief")])),
+        (4, working | dict(agent="chief")),
+    ]
+    for index, reply in invalid_replies:
+        _, args, route, payload, status, _, _ = operations[index]
+        check(client, dest, hello, frame(json.dumps(reply).encode(), status), args,
+              invalid=True, request=(route, payload))
+    _, args, route, payload, status, _, _ = operations[0]
+    for change in (dict(id="bad", memory=replacement | dict(id="bad")),
+                   dict(superseded_id="bad"),
+                   dict(change_note_id="bad", change_note=note | dict(id="bad"))):
+        reply = superseded | change
+        check(client, dest, hello, frame(json.dumps(reply).encode(), status), args,
+              request=(route, payload))
+
+
 short_tmp = "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
 with tempfile.TemporaryDirectory(prefix="memlib-", dir=short_tmp) as home:
     root = Path(home).resolve()
     dest = root / "memory.sock"
-    valid = dict(protocol="0.1", priming="0.6-draft", calls=["remember", "read", "edit", "list"],
+    valid = dict(protocol="0.1", priming="0.6-draft", calls=["remember", "read", "edit", "list", "prime"],
                  server=dict(name="example", version="1"))
     good = json.dumps(valid).encode()
     for change in [dict(protocol="1"), dict(priming="0.6"), dict(calls=[]), dict(priming=None)]:
@@ -121,15 +196,18 @@ with tempfile.TemporaryDirectory(prefix="memlib-", dir=short_tmp) as home:
                   updated_at="2026-01-01T00:00:00Z", payload={})
     check(sys.argv[1], dest, frame(good), args=("capabilities",), expected=valid)
     for args in (("read", uid), ("edit", uid, "private")):
-        check(sys.argv[1], dest, frame(good), frame(json.dumps(record).encode()), args, expected=record)
+        check(sys.argv[1], dest, frame(good), frame(json.dumps(record).encode()), args,
+              expected=MEMORY_DEFAULTS | record)
         for change in (dict(id=uid[:-1]+"0"), dict(mind="chief")):
             bad = frame(json.dumps(record | change).encode())
             check(sys.argv[1], dest, frame(good), bad, args, invalid=True)
     for args in (("recall", "private"), ("page", "a&b", "a+b=")):
         page = dict(memories=[record], next=None)
-        check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), args, expected=page)
+        check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), args,
+              expected=dict(memories=[MEMORY_DEFAULTS | record], next=None))
         page["memories"][0] = record | dict(mind="chief")
         check(sys.argv[1], dest, frame(good), frame(json.dumps(page).encode()), args, invalid=True)
+    phase3(sys.argv[1], dest, valid, record)
     check(sys.argv[1], dest, frame(good), b"")  # lost write response
     created = frame(json.dumps({"id": uid}).encode(), 201)
     for old, new in [(b"application/json", b"text/plain"), (b"201", b"0201"),
@@ -209,6 +287,7 @@ with tempfile.TemporaryDirectory(prefix="memlib-", dir=short_tmp) as home:
             reject()
 
 client = sys.argv[1]
+phase3(client, None, valid, record)
 check(client, None, frame(good), args=("capabilities",), expected=valid, auth=None)
 check(client, None, frame(good), created, expected={"id": uid})
 check(client, None, frame(good), created, expected={"id": uid}, auth="endpoint")

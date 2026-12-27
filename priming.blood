@@ -8,6 +8,7 @@ pub struct Budget { standing: u64 = 1500, cued: u64 = 1500, recent: u64 = 500 }
 pub struct PrimeRequest {
   event: Event, channel_id: Option<str> = .None,
   standing_hash: Option<str> = .None, budget: Option<Budget> = .None,
+  goals: Option<Vec<str>> = .None,
 }
 
 @derive(std.Json)
@@ -49,6 +50,7 @@ fn prime_body(input: PrimeRequest) -> str {
   out.field_opt("channel_id", input.channel_id)
   out.field_opt("standing_hash", input.standing_hash)
   out.field_opt("budget", input.budget)
+  out.field_opt("goals", input.goals)
   out.end_object()
   out.finish()
 }

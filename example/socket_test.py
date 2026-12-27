@@ -13,6 +13,67 @@ import time
 import uuid
 
 
+def phase3(call):
+    old = call("remember-kind", "skill", "Use the blue kettle.")["id"]
+    reason = "The blue kettle broke."
+    replacement = call("supersede", old, "Use the green kettle.", reason)
+    new, note = replacement["id"], replacement["change_note_id"]
+    assert len({old, new, note}) == 3 and replacement["superseded_id"] == old
+    previous = call("read", old)
+    assert previous["status"] == "superseded" and previous["superseded_by"] == new
+    memory = call("read", new)
+    assert memory["id"] == replacement["memory"]["id"] and memory["supersedes"] == old
+    assert memory["content"] == replacement["memory"]["content"] == "Use the green kettle."
+    change = call("read", note)
+    assert change["id"] == replacement["change_note"]["id"] and change["change_note"]
+    assert change["change_reason"] == reason
+    call("supersede", new, "Foreign edit", reason, agent="chief", error="not_found")
+
+    used = call("use", new, "succeeded")
+    assert used["use_count"] == memory["use_count"] + 1
+    assert used["success_count"] == memory["success_count"] + 1
+    status, body = call("exchange", "GET", f"/v1/memories/{new}?include_weights=true", "")
+    assert status == 200 and json.loads(body)["use_count"] == used["use_count"]
+    call("use", new, "used", agent="chief", error="not_found")
+
+    trigger = "brew oolong"
+    status, body = call("exchange", "POST", "/v1/memories", json.dumps({
+        "kind": "skill", "content": "Warm the teapot.", "trigger": [trigger],
+        "cues": {"who": ["Alice"]},
+    }))
+    assert status == 201
+    skill = json.loads(body)["id"]
+    fired = call("triggers", trigger)["fired"]
+    assert any(record["id"] == skill and record["trigger"] == [trigger]
+               and record["cues"]["who"] == ["Alice"] for record in fired)
+    assert call("triggers", trigger, agent="chief")["fired"] == []
+
+    goals = ["Serve green kettle tea", "Warm the teapot"]
+    assert call("working-self", json.dumps(goals)) == dict(agent="scout", goals=goals)
+    status, body = call("exchange", "GET", "/v1/working-self", "")
+    assert status == 200 and json.loads(body) == dict(agent="scout", goals=goals)
+    assert call("working-self", "[]", agent="chief") == dict(agent="chief", goals=[])
+    assert call("working-self", "[]") == dict(agent="scout", goals=[])
+
+    assert call("pin", skill)["pinned"]
+    dream = call("dream")
+    for key in ("faded_ids", "consolidated_ids"):
+        assert isinstance(dream[key], list) and all(isinstance(mid, str) for mid in dream[key])
+    for key in ("skipped_protected", "active_day"):
+        assert type(dream[key]) is int and dream[key] >= 0
+    assert skill not in dream["faded_ids"] and call("read", skill)["status"] == "active"
+
+    new_trigger = ["brew jasmine"]
+    overridden = call("supersede", skill, "Warm a cup.", "Use a cup instead.",
+                      json.dumps(new_trigger))
+    assert overridden["memory"]["trigger"] == new_trigger
+    assert call("read", overridden["id"])["trigger"] == new_trigger
+    inherited = call("supersede", overridden["id"], "Warm the cups first.", "New tea service.")
+    assert inherited["memory"]["trigger"] == new_trigger
+    assert inherited["id"] in {m["id"] for m in call("triggers", new_trigger[0])["fired"]}
+    print("Phase 3 live calls passed")
+
+
 def exercise(client, server, root):
     policy = root / "access.json"
     sock = root / "botd-mem/memory.sock"
@@ -48,6 +109,9 @@ def exercise(client, server, root):
             assert not p.stdout
             return
         assert p.returncode == 0, p
+        if args[0] == "exchange":
+            status, body = p.stdout.split("\n", 1)
+            return int(status), body
         return json.loads(p.stdout)
 
     grant(tokens)
@@ -142,13 +206,16 @@ def exercise(client, server, root):
             assert call("read", mid) == baseline
 
         payload = {"cited": ["abc"], "turn": 42, "context": {"seen": True}}
-        ep_id = call("create", json.dumps(payload))["id"]
+        cues = {"who": ["Alice"], "where": ["orchard"], "task": ["harvest"],
+                "entities": ["apples"], "topic": ["gardening"]}
+        ep_id = call("create", json.dumps(payload), json.dumps(cues))["id"]
         ep = call("read", ep_id)
         assert ep["kind"] == "episode" and ep["content"] == "Orchard harvest"
         assert ep["channel_id"] == "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
         assert ep["subject_ids"] == ["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"]
         assert ep["valid_to"] == "2035-01-01T00:00:00Z"
         assert ep["source_type"] == "conversation" and ep["payload"] == payload
+        assert ep["cues"] == cues
         assert [m["id"] for m in call("list-kind", "episode")["memories"]] == [ep_id]
 
         cleared = call("clear", ep_id)
@@ -180,6 +247,8 @@ def exercise(client, server, root):
 
         for xid in extra_ids:
             assert call("forget", xid) is None
+
+        phase3(call)
 
     # Keep one client alive across a restart and replace both grants atomically.
     rotate("de" * 32)

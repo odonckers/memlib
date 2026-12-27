@@ -91,5 +91,5 @@ Cleanup requires a valid `state.env` inside an owner-matching `/tmp/memlib-v.*` 
 ## Helpers
 
 - `.claude/skills/verify/helpers/ctl.sh` is an executable Bash controller supporting `launch`, `artifacts-dir`, `doctor`, `drive`, `evidence`, and `cleanup`.
-- `.claude/skills/verify/features/README.md` indexes the four mapped user journeys (`connect-and-discover`, `typed-memory-calls`, `priming-client`, `failure-modes`).
+- `.claude/skills/verify/features/README.md` indexes the mapped user journeys (`connect-and-discover`, `typed-memory-calls`, `memory-model`, `priming-client`, `failure-modes`).
 - Run `/maintain-verification-skill` after changing `memlib` public APIs or `example/main.blood` commands to keep the feature map accurate.

@@ -4,7 +4,7 @@
 
 ## System boundary
 
-`memlib` handles connection configuration, credential validation, capability negotiation, request framing, and typed JSON decoding. `memd` owns every durable artifact on disk, including Markdown memory files, UUID assignment, search indexes, access policy evaluation, and exclusive workspace locks.
+`memlib` handles connection configuration, credential validation, capability negotiation, request framing, and typed JSON decoding. `memd` owns every durable artifact on disk, including Markdown memory files, UUID assignment, search indexes, access policy evaluation, and exclusive workspace locks. It also owns supersession, use feedback, trigger matching, dream maintenance, working-self goals, and all scoring. The SDK only projects requests and validates replies.
 
 ```mermaid
 flowchart LR
@@ -16,6 +16,7 @@ flowchart LR
         Client --> Transport["transport.blood\n(Endpoint, dialing and deadlines)"]
         SDK --> Curation["curation.blood\n(NewMemory, Patch, pin, export/import)"]
         SDK --> Priming["priming.blood\n(PrimeRequest, Standing, Layer)"]
+        SDK --> MemoryModel["memory_model.blood\n(supersession, use, triggers, dream, goals)"]
     end
 
     Transport -- "HTTP/1.1 over Unix or TCP\n(Memory 0.1 + Priming 0.6-draft)" --> Daemon
@@ -43,6 +44,7 @@ flowchart TB
         CR["credentials.blood\nwith_credentials, with_endpoint_credentials,\nfstat/O_NOFOLLOW, exact destination binding"]
         CU["curation.blood\ncreate, patch, pin,\nexport_files, import_files"]
         PR["priming.blood\nprime_with, Standing cache check,\nUUID verification"]
+        MM["memory_model.blood\nsupersede, record_use, triggers,\ndream, set_working_self"]
         CT["client_tests.blood\nVM unit tests"]
     end
 
@@ -101,7 +103,8 @@ Security invariants enforced at the client boundary:
 - Credential files are validated on the open file descriptor before connecting, so invalid or world-readable files fail before any socket bytes are sent.
 - Capability discovery never sends a bearer token.
 - Response framing rejects `Transfer-Encoding`, duplicate `Content-Length`, and non-JSON content types on non-204 responses. The transport caps replies at 8 MiB.
-- Typed reads (`read`, `edit`, `patch`, `pin`, `list`) reject responses whose returned `id` or `mind` disagrees with the request.
+- Typed memory calls validate record IDs and mind identity where applicable. Supersession checks the replacement and change note against their reported IDs and the caller's mind; trigger results verify every record's mind; working-self replies must name the caller.
+- The same `Memory` decoder handles 13-field v1 replies and Phase 3 replies. Optional request fields are omitted when absent, so callers using older servers keep their existing payloads.
 
 ## Unix and TCP transport
 
