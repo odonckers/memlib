@@ -29,10 +29,12 @@ pub fn Client.create(c: Client, input: NewMemory) -> Saved
   saved
 }
 
-/// Clear removes an expiry. Unchanged leaves it out of the PATCH.
+/// Clear removes a nullable field. Unchanged leaves it out of the PATCH.
 pub struct Patch {
   content: Option<str> = .None, kind: Option<str> = .None,
+  channel_id: std.FieldPatch<str> = .Unchanged,
   subject_ids: Option<Vec<str>> = .None, valid_to: std.FieldPatch<str> = .Unchanged,
+  source_type: Option<str> = .None, payload: Option<Map<str, std.json.Value>> = .None,
 }
 
 fn patch_body(input: Patch) -> str {
@@ -40,8 +42,11 @@ fn patch_body(input: Patch) -> str {
   out.begin_object()
   out.field_opt("content", input.content)
   out.field_opt("kind", input.kind)
+  out.field_patch("channel_id", input.channel_id)
   out.field_opt("subject_ids", input.subject_ids)
   out.field_patch("valid_to", input.valid_to)
+  out.field_opt("source_type", input.source_type)
+  out.field_opt("payload", input.payload)
   out.end_object()
   out.finish()
 }

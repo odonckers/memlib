@@ -8,6 +8,7 @@ Typed memory calls verifies the full CRUD, search, pagination, pin, and mind-iso
 - `memory-recall-page` searches saved facts and steps through one-item pages using the opaque `next` cursor.
 - `memory-edit` updates Markdown content while preserving `id` and `recorded_at`, then verifies search reflects the new text.
 - `memory-pin-unpin` toggles pin state when `pin` is advertised and confirms the flag via a follow-up `read`.
+- `memory-typed-kinds` creates an `episode` with full v1 metadata and JSON payload via `create`, filters via `list-kind`, clears `valid_to` via `clear`, and round-trips `intent`, `skill`, `trait`, `narrative`, and `belief` records.
 - `memory-isolation` verifies a second agent (`chief`) cannot read or recall `scout`'s memories.
 - `memory-forget` deletes a memory (HTTP `204`) and verifies a subsequent `read` returns `not_found`.
 
