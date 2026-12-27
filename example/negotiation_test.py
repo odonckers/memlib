@@ -15,9 +15,10 @@ def check(client, path, reply, data_reply=None, args=("remember", "private"),
         path.chmod(0o600)
         listener.listen()
         listener.settimeout(3)
-        with subprocess.Popen([client, path, "scout", *args],
-                              env={"MEMLIB_TEST_TOKEN": "ab"*32},
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        proc = subprocess.Popen([client, path, "scout", *args],
+                                env={"MEMLIB_TEST_TOKEN": "ab"*32},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
             with listener.accept()[0] as conn:
                 conn.settimeout(3)
                 request = b""
@@ -57,6 +58,13 @@ def check(client, path, reply, data_reply=None, args=("remember", "private"),
                 assert proc.returncode in (1, 2) and not stdout and b"private" not in stderr
                 if invalid:
                     assert proc.returncode == 1 and b"framing" in stderr, stderr
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+            for stream in (proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
     path.unlink()
 
 
@@ -65,8 +73,10 @@ def frame(data, status=200, extra=b""):
             f"Content-Length: {len(data)}\r\n").encode() + extra + b"\r\n" + data
 
 
-with tempfile.TemporaryDirectory() as home:
-    dest = Path(home) / "memory.sock"
+short_tmp = "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
+with tempfile.TemporaryDirectory(prefix="memlib-", dir=short_tmp) as home:
+    root = Path(home).resolve()
+    dest = root / "memory.sock"
     valid = dict(protocol="0.1", priming="0.6-draft", calls=["remember", "read", "edit", "list"],
                  server=dict(name="example", version="1"))
     good = json.dumps(valid).encode()
@@ -114,15 +124,24 @@ with tempfile.TemporaryDirectory() as home:
         assert result.returncode == 1 and not select.select([listener], [], [], 0)[0]
         dest.chmod(0o600)
         # A private but silent peer must not hang the application.
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={}) as proc:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
+        try:
             listener.settimeout(5)
             with listener.accept()[0] as conn:
+                conn.settimeout(5)
                 assert conn.recv(4096).startswith(b"GET /v1/capabilities")
                 stdout, stderr = proc.communicate(timeout=5)
                 assert proc.returncode == 1 and not stdout and b"private" not in stderr
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+            for stream in (proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
 
         # Invalid client documents must fail before any connection.
-        path = Path(home) / "credentials.json"
+        path = root / "credentials.json"
         token = "ab"*32
         entry = dict(agent="scout", token=token)
         config = dict(version=1, socket=str(dest), tokens=[entry])

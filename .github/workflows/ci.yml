@@ -13,55 +13,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  rust:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install
-      - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-
   blood:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: blood-0.0.22-linux-x86_64.tar.gz
+            sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - os: macos-latest
+            archive: blood-0.0.22-macos-arm64.tar.gz
+            sha256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - name: Install pinned Blood compiler
+      - name: Install pinned Blood 0.0.22 compiler
         working-directory: ${{ runner.temp }}
         run: |
-          archive=blood-0.0.22-linux-x86_64.tar.gz
+          archive="${{ matrix.archive }}"
           curl --fail --location --retry 3 -o "$archive" \
             "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive"
-          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $archive" | sha256sum --check
-          mkdir blood-sdk
+          if command -v shasum >/dev/null 2>&1; then
+            echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c
+          else
+            echo "${{ matrix.sha256 }}  $archive" | sha256sum -c -
+          fi
+          mkdir -p blood-sdk
           tar -xzf "$archive" -C blood-sdk
           echo "$RUNNER_TEMP/blood-sdk" >> "$GITHUB_PATH"
-      - run: bash example/verify.sh
-      - name: Exercise the pinned reference server
-        run: |
-          rustup toolchain install
-          cargo install --locked --git https://github.com/odonckers/memd --rev 5cc8a6a5e36c5c61c9f4ef09e01b665bea3cdd54 --root "$RUNNER_TEMP/reference" botd-mem
-          blood build example.main -o "$RUNNER_TEMP/client"
-          python3 example/socket_test.py "$RUNNER_TEMP/client" "$RUNNER_TEMP/reference/bin/botd-mem"
-      - name: Verify embedded storage
-        working-directory: store
-        run: |
-          blood check
-          blood test --engine vm
-          blood build probe.main -o "$RUNNER_TEMP/store-probe"
-          python3 verify.py "$RUNNER_TEMP/store-probe"
-      - name: Reopen embedded memories with Blood and Rust
-        run: |
-          rev=9761596efed86422d43b53c30530c8bc06b42d1d
-          memd="$RUNNER_TEMP/memd"
-          git init -q "$memd"
-          git -C "$memd" fetch --quiet --depth 1 https://github.com/odonckers/memd.git "$rev"
-          test "$(git -C "$memd" rev-parse FETCH_HEAD)" = "$rev"
-          git -C "$memd" checkout --quiet --detach FETCH_HEAD
-          (cd "$memd/blood" && blood build -o "$RUNNER_TEMP/blood-memd")
-          PYTHONPATH="$memd/blood" python3 -B store/interop.py \
-            "$RUNNER_TEMP/store-probe" "$RUNNER_TEMP/blood-memd" "$RUNNER_TEMP/reference/bin/botd-mem"
+      - name: Verify Blood SDK and live protocol exchanges
+        run: bash example/verify.sh

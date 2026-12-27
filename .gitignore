@@ -1,3 +1,4 @@
-/target
 .DS_Store
 .blood/
+.verify-artifacts/
+__pycache__/
