@@ -1,5 +1,0 @@
-Package {
-  name: "store"
-  version: "0.1.0"
-  ffi: .Some { value: Ffi { symbols: [] } }
-}

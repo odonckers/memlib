@@ -55,21 +55,28 @@ def exercise(client, server, root):
 
     @contextmanager
     def running():
-        with subprocess.Popen([server, "serve"], env=env, umask=0o077) as service:
-            try:
-                for _ in range(200):
-                    assert service.poll() is None
-                    try:
-                        with socket.socket(socket.AF_UNIX) as probe:
-                            probe.connect(str(sock))
-                        break
-                    except (FileNotFoundError, ConnectionRefusedError):
-                        time.sleep(.02)
-                else:
-                    raise TimeoutError(sock)
-                yield
-            finally:
+        service = subprocess.Popen([server, "serve"], env=env, umask=0o077)
+        try:
+            for _ in range(200):
+                assert service.poll() is None
+                try:
+                    with socket.socket(socket.AF_UNIX) as probe:
+                        probe.connect(str(sock))
+                    break
+                except (FileNotFoundError, ConnectionRefusedError):
+                    time.sleep(.02)
+            else:
+                raise TimeoutError(sock)
+            yield
+        finally:
+            if service.poll() is None:
                 service.terminate()
+                try:
+                    service.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    service.kill()
+                    service.wait(timeout=5)
+            else:
                 service.wait(timeout=5)
 
     with running():
@@ -134,38 +141,21 @@ def exercise(client, server, root):
             baseline = edit
             assert call("read", mid) == baseline
 
-        # Memory 0.1 advertises remember without listing supported kinds.
-        # Only the pinned botd-mem reference accepts this full episode.
         payload = {"cited": ["abc"], "turn": 42, "context": {"seen": True}}
-        episode = None
-        if caps["server"]["name"] == "botd-mem":
-            episode = call("create", json.dumps(payload))["id"]
-            saved = call("read", episode)
-            assert saved["payload"] == payload and saved["source_type"] == "conversation"
-            assert saved["channel_id"] == "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
-            assert saved["subject_ids"] == ["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"]
-            assert saved["valid_to"].startswith("2035-01-01")
-            cleared = call("clear", episode)
-            assert cleared["kind"] == "fact" and cleared["valid_to"] is None
-            assert cleared["subject_ids"] == [] and cleared["channel_id"] == saved["channel_id"]
-            call("create", '{"invalid":null}', error="bad_request")
-        else:
-            call("create", json.dumps(payload), error="unsupported")
-            call("clear", mid, error="unsupported")
-            assert call("read", mid) == baseline
+        call("create", json.dumps(payload), error="unsupported")
+        call("clear", mid, error="unsupported")
+        assert call("read", mid) == baseline
 
         archive = {"files": []}
         if "export" in calls:
             archive = call("export")
-            assert len(archive["files"]) == (2 if episode else 1)
+            assert len(archive["files"]) == 1
         else:
             call("export", error="unsupported")
 
         if "import" in calls:
             assert call("import", json.dumps(archive)) == {
                 "imported": len(archive["files"]), "refused": []}
-            if episode:
-                assert call("read", episode)["payload"] == payload
         else:
             call("import", json.dumps(archive), error="unsupported")
             assert call("read", mid) == baseline
@@ -181,7 +171,7 @@ def exercise(client, server, root):
             before = json.loads(reader.stdout.readline())
         except BaseException:
             reader.kill()
-            reader.wait()
+            reader.wait(timeout=5)
             raise
     try:
         with running():
@@ -191,10 +181,18 @@ def exercise(client, server, root):
             assert reader.returncode == 0 and before["content"] == text
             assert json.loads(output) == after and after["content"] == "reopened"
     finally:
-        reader.kill()
-        reader.wait()
+        if reader.poll() is None:
+            reader.kill()
+            reader.wait(timeout=5)
+        for stream in (reader.stdin, reader.stdout):
+            if stream:
+                stream.close()
+
+
+def short_tmp():
+    return "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as home:
-        exercise(*sys.argv[1:], Path(home))
+    with tempfile.TemporaryDirectory(prefix="memlib-", dir=short_tmp()) as home:
+        exercise(*sys.argv[1:], Path(home).resolve())

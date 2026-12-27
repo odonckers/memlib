@@ -1,16 +1,170 @@
 # memlib
 
-[Save a fact and read it by ID](https://github.com/odonckers/memlib/blob/main/blood/README.md#install-in-a-clean-project)
-with the Blood client. The example checks that the server refuses a
-delete outside the grant and returns the original fact afterward.
+`memlib` is the Blood (`0.0.22`) connector and query SDK for [memd](https://github.com/odonckers/memd). It sends typed Memory `0.1` and Priming `0.6-draft` requests over a private Unix socket. `memd` owns memory IDs, Markdown files, search indexes, locks, and access grants. `memlib` owns zero local storage.
 
-Use the root `memlib` package to call [memd](https://github.com/odonckers/memd)
-over a private Unix socket. The server owns memory IDs, files, indexing
-and grants. The [SDK guide](https://github.com/odonckers/memlib/blob/main/blood/README.md) covers installation,
-[connection options](https://github.com/odonckers/memlib/blob/main/blood/README.md#connect), [calls](https://github.com/odonckers/memlib/blob/main/blood/README.md#calls)
-and [error handling](https://github.com/odonckers/memlib/blob/main/blood/README.md#failures-and-limits).
+[Save and read by ID](#save-and-read-by-id) · [Connect](#connect) · [Calls](#calls) · [Priming](#priming) · [Error handling](#error-handling) · [Architecture](docs/architecture.md) · [Verify](#verify)
 
-For a trusted application that manages its own files, see the
-[embedded Rust store](https://github.com/odonckers/memlib/blob/main/docs/store.md).
+## Save and read by ID
 
-[Memory protocol](https://botd.sh/specs/memory) · [Priming](https://botd.sh/specs/priming) · [MIT license](https://github.com/odonckers/memlib/blob/main/LICENSE)
+Use a shell with Git, Blood `0.0.22`, Clang 16 or newer, and Python 3.11+ with assertions enabled. The commands below build a temporary `memd` binary and the `example.main` client, then save a fact, read it back, confirm a denied delete exits `2`, and read the unchanged fact again.
+
+```sh
+set -eu
+tmp_base=/tmp
+[ -d /private/tmp ] && tmp_base=/private/tmp
+work=$(mktemp -d "$tmp_base/memlib-demo.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+blood build example.main -o "$work/client"
+```
+
+If you already have a compiled `memd` binary, pass its path as `MEMD_BIN`. Otherwise build it from a sibling `../memd` checkout with `(cd ../memd && blood build memd.main -o "$work/memd")`.
+
+```sh
+MEMD_BIN="${MEMD_BIN:-$work/memd}" python3 -B - "$work/client" <<'PY'
+from contextlib import ExitStack
+import hashlib, json, os, secrets, socket, subprocess, sys, tempfile, time
+from pathlib import Path
+
+client = sys.argv[1]
+server = os.environ["MEMD_BIN"]
+tmp_base = "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
+
+with ExitStack() as stack:
+    home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="memlib-", dir=tmp_base))).resolve()
+    token = secrets.token_hex(32)
+    policy = home / "access.json"
+    policy.write_text(json.dumps({
+        "version": 1,
+        "grants": [{
+            "agent": "scout",
+            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "calls": ["remember", "read"],
+            "expires": int(time.time() * 1000) + 120000,
+        }],
+    }))
+    policy.chmod(0o600)
+
+    sock = home / "botd-mem/memory.sock"
+    env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home), "MEMD_TEST_HOME": str(home),
+           "BOTD_MEM_ACCESS_FILE": str(policy)}
+    proc = stack.enter_context(subprocess.Popen([server, "serve"], env=env, umask=0o077, stderr=subprocess.DEVNULL))
+    stack.callback(proc.terminate)
+    for _ in range(200):
+        try:
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.connect(str(sock))
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            time.sleep(0.02)
+
+    creds = home / "credentials.json"
+    creds.write_text(json.dumps({"version": 1, "socket": str(sock),
+                                 "tokens": [{"agent": "scout", "token": token}]}))
+    creds.chmod(0o600)
+
+    def call(*args):
+        return subprocess.run([client, str(sock), "scout", *args],
+                              env={"BOTD_MEM_SOCKET_CREDENTIALS": str(creds)},
+                              capture_output=True, text=True, timeout=10)
+
+    note = "The orchard gate sticks."
+    saved = call("remember", note)
+    saved.check_returncode()
+    mid = json.loads(saved.stdout)["id"]
+
+    read = call("read", mid)
+    read.check_returncode()
+    record = json.loads(read.stdout)
+    assert record["id"] == mid and record["content"] == note
+    print(mid, record["content"])
+
+    denied = call("forget", mid)
+    assert denied.returncode == 2 and denied.stderr.startswith("forbidden:"), denied
+    print(denied.returncode, denied.stderr.strip())
+
+    after = call("read", mid)
+    after.check_returncode()
+    assert json.loads(after.stdout) == record
+PY
+```
+
+Add `memlib` to another Blood `0.0.22` package with `blood pkg add github:odonckers/memlib --name memlib --allow-ffi` or a local path dependency in `package.blood`. The calling executable must enable `ffi: .Some { value: Ffi { symbols: [] } }` so Blood permits `std.os.Libc` Unix socket calls.
+
+## Connect
+
+Choose one of three constructors in `memlib`:
+
+- `memlib.connect(socket, agent)` binds an absolute Unix socket path and lowercase ASCII agent name (1 to 64 bytes, `a-z`, `0-9`, `-`) without a bearer token.
+- `memlib.with_credentials(socket, agent, path)` reads a private [v1 credentials document](https://botd.sh/specs/memory#scoped-unix-credentials-version-1) before every exchange, including discovery.
+- `memlib.scoped(socket, agent, token)` binds a 64-character lowercase hexadecimal bearer token directly for synthetic tests.
+
+Keep credentials out of command-line arguments and logs. The `example.main` client reads a credentials path from `BOTD_MEM_SOCKET_CREDENTIALS` or a test token from `MEMLIB_TEST_TOKEN`, and rejects setting both at once.
+
+When using `with_credentials`, the file at `path` must satisfy all of these rules on the opened file descriptor:
+
+1. Regular file opened with `O_NOFOLLOW` (symlinks fail).
+2. Owned by the current effective UID with mode `0600` and link count `1`.
+3. Size at most 1 MiB.
+4. Exact JSON keys (`version: 1`, `socket`, `tokens`), matching `socket`, unique agent names and tokens, no `person` agent entry, and an entry matching `agent`.
+
+Before every socket write, `memlib` verifies the socket file is owned by the current effective UID, has an owner-only mode with no group or other permission bits, and matches the kernel peer UID after connecting. Capability discovery (`GET /v1/capabilities`) runs anonymously before every typed call and requires Memory `0.1`, Priming `0.6-draft`, and the target operation in `calls`.
+
+## Calls
+
+Keep the `Saved.id` returned by `remember` or `create`, parse it with `std.Uuid.parse(saved.id)?`, and pass the `std.Uuid` to `read`, `edit`, `patch`, `pin`, or `forget`.
+
+| Client method | Result and behavior |
+| --- | --- |
+| `capabilities()` | Protocol versions, server name and version, and advertised operations |
+| `remember(kind, content)`, `create(NewMemory)` | Server-assigned UUID in `Saved.id`. `NewMemory` adds optional `channel_id`, `subject_ids`, `valid_to`, `source_type`, and `payload`. |
+| `read(id)`, `edit(id, content)`, `patch(id, Patch)` | Full `Memory` record verified against the requested `id` and `agent`. Set `valid_to: .Clear` in `Patch` to remove expiry. |
+| `recall(text)`, `list(Query)` | One `Page` of records plus optional opaque `next` cursor. Omit `q` for chronological order and pass `next` back as `Query.cursor`. |
+| `pin(id, bool)`, `forget(id)` | `pin` returns the updated `Memory` and verifies `pinned` matches the request. `forget` expects an empty HTTP `204`. |
+| `prime(text)`, `prime_with(PrimeRequest)` | `Priming` layers (`standing`, `cued`, `recent`), `decision_id`, `left_out` counts, `context_hash`, and `policy_version`. |
+| `export_files()`, `import_files(Archive)` | Markdown `Document` payloads or `Imported` counts and per-file refusals. Treat exported paths as untrusted data. `memlib` never opens them. |
+| `exchange(method, path, body)` | Raw HTTP `Response { status, body }` for Memory v1 routes, including server error replies. |
+
+## Priming
+
+Use `prime(text)` for default budgets or `prime_with(PrimeRequest)` to supply an `Event`, optional `channel_id`, per-layer `Budget` (`standing`, `cued`, `recent`), and `standing_hash`.
+
+When `standing.unchanged` is `true`, `memlib` verifies that the returned `standing.hash` matches your requested `standing_hash` and that `standing.text` and `standing.items` are omitted on the wire. Reuse your cached standing text for that hash. Keep `decision_id` and item `ref` values with the turn when recording provenance.
+
+## Error handling
+
+Handle these failure types at the caller boundary:
+
+- `memlib.Rejection { code, message }` represents a protocol refusal. Branch on `code`: `incompatible` and `unsupported` come from capability negotiation; `forbidden`, `bad_request`, `not_found`, and `conflict` come from `memd`.
+- `memlib.Invalid {}` represents local input validation failure, bad credentials file or socket permissions, peer UID mismatch, idle timeout, malformed HTTP framing, or response identity mismatch (`id` or `mind`).
+- `std.os.Errno`, `std.json.Bad`, and `std.Malformed` propagate OS socket/file errors, JSON decode failures, and invalid UUID or UTF-8 bytes.
+
+Limits and transport guarantees:
+
+- Replies including HTTP headers are capped at 8 MiB.
+- Each `poll()` call waits up to 3 seconds for read or write readiness.
+- Every call uses a fresh connection and never retries automatically. If a write reply is lost, read state back before retrying.
+
+## Architecture
+
+See [docs/architecture.md](docs/architecture.md) for Mermaid diagrams covering the `memlib` and `memd` system boundary, workspace layout, request and credential flow, and the transport seam for future remote NAS connections.
+
+## Verify
+
+Run all checks from the repository root with Blood `0.0.22` on `PATH`:
+
+```sh
+blood check
+blood test --engine vm
+bash example/verify.sh
+```
+
+`example/verify.sh` checks the workspace, runs VM tests, builds `example.main`, runs negative framing and credential tests (`example/negotiation_test.py`), tests live socket calls and credential rotation (`example/socket_test.py`), and replays the 24 pinned Memory v1 exchanges against Blood `memd`.
+
+To point `example/verify.sh` at a prebuilt `memd` binary, pass `MEMD_BIN`:
+
+```sh
+MEMD_BIN=/path/to/memd bash example/verify.sh
+```
+
+[Memory protocol](https://botd.sh/specs/memory) · [Priming](https://botd.sh/specs/priming) · [MIT license](LICENSE)
