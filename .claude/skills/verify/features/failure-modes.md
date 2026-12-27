@@ -5,7 +5,7 @@ Failure modes verifies that `memlib` distinguishes server protocol refusals (`Re
 ## Sub-features
 
 - `reject-forbidden-grant` confirms a scoped agent (`readonly`) cannot call `remember` or `forget` and receives `forbidden:` with exit code `2`.
-- `reject-missing-bearer` confirms calling a scoped `memd` with `--auth none` fails with `forbidden:` and exit code `2`.
+- `reject-missing-bearer` confirms calling a scoped Unix `memd` with `--auth none` fails with `forbidden:` and exit code `2`. On TCP, `memlib` rejects protected calls without credentials before dialing (`Invalid`, exit `1`).
 - `reject-bad-request` confirms empty memory content returns `bad_request:` with exit code `2`.
 - `reject-bad-credentials-mode` confirms a mode-`0644` credentials file fails locally with exit code `1` before connecting.
 - `reject-conflicting-auth` confirms supplying both `BOTD_MEM_SOCKET_CREDENTIALS` and `MEMLIB_TEST_TOKEN` fails locally with exit code `1`.
@@ -42,5 +42,5 @@ Preconditions:
 ## Gotchas
 
 - `ctl.sh evidence` returns exit code `0` when `--expect-exit` matches the observed client exit code, while recording the real client exit code in `<label>.json`.
-- For deeper negative framing tests (chunked responses, duplicate `Content-Length`, silent peer timeout, symlinks, hardlinks, oversized credential files), run `python3 -B example/negotiation_test.py <client-bin>`.
+- For malformed framing, symlinks, hardlinks, oversized credential files, and TCP refusals (missing bearer, mismatched credential endpoint, closed port, truncated frame, and slow peer), run `python3 -B example/negotiation_test.py <client-bin>`.
 - Never assert that `stderr` contains a token or credential snippet. Assert the opposite: bearer tokens must never appear in error output.

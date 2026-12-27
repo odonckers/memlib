@@ -1,6 +1,6 @@
 # Connect and discover
 
-Connect and discover verifies that `memlib` negotiates protocol versions over an owner-only Unix socket with anonymous `connect`, v1 credentials files (`with_credentials`), and explicit bearer tokens (`scoped`).
+Connect and discover verifies that `memlib` negotiates protocol versions over an owner-only Unix socket or a TCP `Endpoint`. `ctl.sh` exercises Unix; see [Verify TCP](../SKILL.md#verify-tcp) for mock and live NAS commands.
 
 ## Sub-features
 
@@ -14,6 +14,7 @@ Connect and discover verifies that `memlib` negotiates protocol versions over an
 - Call `memlib.connect(socket, agent)?.capabilities()?` in Blood or run `.claude/skills/verify/helpers/ctl.sh drive --auth none scout capabilities`.
 - Call `memlib.with_credentials(socket, agent, path)?.capabilities()?` in Blood or run `.claude/skills/verify/helpers/ctl.sh drive --auth creds scout capabilities`.
 - Call `memlib.scoped(socket, agent, token)?.capabilities()?` or `recall(...)` in Blood, or run `.claude/skills/verify/helpers/ctl.sh drive --auth token scout capabilities` and `.claude/skills/verify/helpers/ctl.sh drive --auth token scout recall orchard`.
+- Call `memlib.connect_tcp_public(host, port, agent)?.capabilities()?` for anonymous TCP discovery, and `memlib.connect_tcp(host, port, agent, token)?.recall(...)` for a protected TCP call.
 
 ## Driving it with ctl.sh
 

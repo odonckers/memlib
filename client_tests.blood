@@ -7,6 +7,70 @@ test "reject header injection and ambiguous destinations" {
   assert (try scoped("/unused", "scout", "bad")).is_err()
 }
 
+test "parse and format Unix and numeric TCP endpoints" {
+  assert parse_endpoint("/abs/path")?.uri() == "/abs/path"
+  assert parse_endpoint("unix:///abs/path")?.uri() == "/abs/path"
+  assert parse_endpoint("tcp://127.0.0.1:65535")?.uri() == "tcp://127.0.0.1:65535"
+  let ep = parse_endpoint("tcp://[0:0:0:0:0:0:0:1]:80")?
+  assert ep.uri() == "tcp://[::1]:80"
+  let .Tcp { host, port } = ep else { fail Invalid {} }
+  assert host == "::1" && port == 80
+  for raw in ["relative", "unix://relative/path", "/abs\r\nX: b", "tcp://127.0.0.1:0",
+              "tcp://127.0.0.1:65536", "tcp://localhost:80", "tcp://::1:80",
+              "tcp://127.0.0.1:80\r\n", "tcp://127.0.0.1:80/path", "tcp://[::1]:80?q=1"] {
+    assert (try parse_endpoint(raw)).is_err()
+  }
+}
+
+test "TCP constructors require numeric IPs, valid agents and valid supplied tokens" {
+  let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  assert (try connect_tcp("127.0.0.1", 80, "scout", token)).is_ok()
+  assert (try connect_tcp("::1", 80, "scout", token)).is_ok()
+  assert (try connect_tcp("localhost", 80, "scout", token)).is_err()
+  assert (try connect_tcp("127.0.0.1", 0, "scout", token)).is_err()
+  assert (try connect_tcp("127.0.0.1", 80, "a\r\nX: b", token)).is_err()
+  assert (try connect_tcp("127.0.0.1", 80, "scout", "")).is_err()
+  assert (try connect_tcp("127.0.0.1", 80, "scout", "bad")).is_err()
+  assert (try connect_tcp("127.0.0.1", 80, "scout", std.text.ascii_upper_str(token))).is_err()
+  assert (try connect_endpoint("tcp://127.0.0.1:80", "scout", .Some(""))).is_err()
+}
+
+test "public TCP client frames anonymous discovery and refuses protected calls" {
+  let c = connect_tcp_public("127.0.0.1", 80, "scout")?
+  assert c.endpoint.uri() == "tcp://127.0.0.1:80"
+  assert c.authorization.is_empty() && c.credentials is .None
+  assert discovery_request() == "GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+  assert (try require_bearer(c.endpoint, true, c.authorization)).is_ok()
+  assert (try require_bearer(c.endpoint, false, c.authorization)).is_err()
+}
+
+test "credential documents bind to one exact destination" {
+  let raw = "tcp://[0:0:0:0:0:0:0:1]:80"
+  let c = with_endpoint_credentials(raw, "scout", "/credentials.json")?
+  let .Some(file) = c.credentials else { fail Invalid {} }
+  let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let entries = "\"version\":1,\"tokens\":[{\"agent\":\"scout\",\"token\":\"$token\"}]"
+  let valid = "{\"endpoint\":\"$raw\",$entries}"
+  let doc = std.bytes.Bytes.from_vec(move std.bytes.of_str(valid))
+  assert select_grant(c, file.target, doc)? == "Authorization: Bearer $token\r\n"
+  for address in ["\"endpoint\":\"tcp://[::1]:80\",",
+                  "\"endpoint\":\"$raw\",\"socket\":\"/abs/path\",",
+                  "\"socket\":\"$raw\",", "\"endpoint\":null,", ""] {
+    let doc = std.bytes.Bytes.from_vec(move std.bytes.of_str("{$address$entries}"))
+    let rejected: Option<str> = try select_grant(c, file.target, doc)
+    assert rejected is .None
+  }
+  let unix = with_endpoint_credentials("unix:///abs/path", "scout", "/credentials.json")?
+  let .Some(local) = unix.credentials else { fail Invalid {} }
+  for address in ["\"socket\":\"/abs/path\",", "\"endpoint\":\"unix:///abs/path\","] {
+    let doc = std.bytes.Bytes.from_vec(move std.bytes.of_str("{$address$entries}"))
+    assert select_grant(unix, local.target, doc)? == "Authorization: Bearer $token\r\n"
+  }
+  let alias = std.bytes.Bytes.from_vec(move std.bytes.of_str("{\"endpoint\":\"/abs/path\",$entries}"))
+  let rejected: Option<str> = try select_grant(unix, local.target, alias)
+  assert rejected is .None
+}
+
 test "ignore additional memory fields" {
   let m = std.json.decode<Memory>("{\"id\":\"x\",\"mind\":\"a\",\"kind\":\"fact\",\"content\":\"tea\",\"pinned\":false,\"channel_id\":null,\"subject_ids\":[],\"valid_to\":null,\"source_type\":\"inferred\",\"written_by\":\"agent\",\"recorded_at\":\"t\",\"updated_at\":\"t\",\"payload\":{\"nested\":[1,true]},\"future\":true}")?
   assert m.content == "tea"

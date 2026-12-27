@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Drive the memlib Blood 0.0.22 connector SDK end to end using the compiled example.main CLI against a disposable Blood memd Unix socket. Use when proving memlib protocol, credential, curation, priming, or error-handling behavior on a real daemon."
+description: "Verify the memlib Blood 0.0.22 connector SDK using the compiled example.main CLI against a disposable Blood memd Unix socket, mock TCP peers, or a configured remote NAS endpoint."
 ---
 
 # Verify memlib
@@ -39,14 +39,29 @@ Run any `example.main` subcommand against the active isolated socket through `ct
 
 Auth modes map to real `memlib` entry points:
 
-- `creds` (default) sets `BOTD_MEM_SOCKET_CREDENTIALS` to the isolated v1 credentials file (`memlib.with_credentials`).
-- `none` unsets both auth env vars (`memlib.connect`, anonymous discovery or denied scoped call).
-- `bad-creds` points `BOTD_MEM_SOCKET_CREDENTIALS` at a mode-`0644` copy so `with_credentials` rejects it before connecting.
+- `creds` (default) sets `BOTD_MEM_SOCKET_CREDENTIALS` to the isolated v1 credentials file (`memlib.with_endpoint_credentials`).
+- `none` unsets both auth env vars (`memlib.connect_endpoint` with `.None`).
+- `bad-creds` points `BOTD_MEM_SOCKET_CREDENTIALS` at a mode-`0644` copy so `with_endpoint_credentials` rejects it before connecting.
 - `both-auth` sets both `BOTD_MEM_SOCKET_CREDENTIALS` and `MEMLIB_TEST_TOKEN` so `example.main` fails with `Invalid`.
-- `token` reads the matching agent's bearer token from the isolated credentials file into `MEMLIB_TEST_TOKEN` (`memlib.scoped`) without exposing hex tokens in shell arguments.
-- `token:<64-hex>` sets `MEMLIB_TEST_TOKEN` directly (`memlib.scoped`) for synthetic token tests; evidence capture redacts it to `"token"`.
+- `token` reads the matching agent's bearer token into `MEMLIB_TEST_TOKEN` for `memlib.connect_endpoint` without exposing hex tokens in shell arguments.
+- `token:<64-hex>` sets `MEMLIB_TEST_TOKEN` directly for synthetic token tests; evidence capture redacts it to `"token"`.
 
 Common subcommands on `example.main`: `capabilities`, `remember <text>`, `read <uuid>`, `edit <uuid> <text>`, `recall <query>`, `page <query> [cursor]`, `pin <uuid>`, `unpin <uuid>`, `forget <uuid>`, `prime <text>`, `cached <text> <standing-hash>`, `export`, `import <archive-json>`, and `exchange <method> <path> <body>`.
+
+## Verify TCP
+
+Run `python3 -B example/negotiation_test.py <client-bin>` for Unix and loopback TCP protocol tests. TCP coverage includes anonymous discovery, authenticated calls, rejection before dialing without a bearer or with a mismatched credential endpoint, a closed port, a truncated response, and an absolute deadline with a peer that trickles response bytes.
+
+The `ctl.sh` commands above drive the disposable Unix daemon. For live remote NAS discovery, point the compiled client directly at the configured `Endpoint.Tcp` over a trusted private network or encrypted tunnel:
+
+```sh
+endpoint=tcp://192.0.2.10:8080  # Substitute the NAS numeric address and port.
+env -u BOTD_MEM_SOCKET_CREDENTIALS -u MEMLIB_TEST_TOKEN ./client "$endpoint" scout capabilities
+env -u MEMLIB_TEST_TOKEN BOTD_MEM_SOCKET_CREDENTIALS="$HOME/.config/memlib/nas.json" \
+  ./client "$endpoint" scout recall orchard
+```
+
+The private v1 credentials file must use an `endpoint` field that matches the CLI argument verbatim. In Blood, use `connect_tcp_public(host, port, agent)` for discovery and `connect_tcp(host, port, agent, token)` or `with_endpoint_credentials(raw, agent, path)` for protected calls. `parse_endpoint` also accepts `/abs/path` and `unix:///abs/path` as `Endpoint.Unix`.
 
 ## Evidence
 

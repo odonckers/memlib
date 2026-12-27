@@ -23,7 +23,7 @@ fetch() {
 }
 
 BOTD_REV="f0bc20bdfbe795d1fd988acab8b53ae98baa9f4c"
-MEMD_REV="${MEMD_REV:-5050e6311c4c60b7df02dc34ab0c220b89706528}"
+MEMD_REV="${MEMD_REV:-332b1fa6d56302793293555d52ccf81d5cb779ec}"
 
 fetch botd "$BOTD_REV"
 git --git-dir="$work/botd.git" show FETCH_HEAD:docs/specs/fixtures/memory/v1/exchanges.json > "$work/exchanges.json"

@@ -1,4 +1,5 @@
-"""Observe the first bytes sent to an incompatible local peer."""
+"""Verify negotiation, authorization and framing over Unix sockets and TCP."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import select
@@ -6,45 +7,72 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
+
+
+TOKEN = "ab"*32
+DISCOVERY = (b"GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\n"
+             b"Connection: close\r\n\r\n")
+
+
+@contextmanager
+def endpoint(path):
+    with socket.socket(socket.AF_UNIX if path is not None else socket.AF_INET) as listener:
+        if path is None:
+            host = "127.0.0.1"
+            listener.bind((host, 0))
+            target = f"tcp://{host}:{listener.getsockname()[1]}"
+        else:
+            listener.bind(str(path))
+            path.chmod(0o600)
+            target = str(path)
+        listener.listen()
+        listener.settimeout(5)
+        try:
+            yield listener, target
+        finally:
+            if path is not None:
+                path.unlink()
+
+
+def read_head(conn):
+    conn.settimeout(5)
+    wire = b""
+    while b"\r\n\r\n" not in wire:
+        chunk = conn.recv(4096)
+        assert chunk
+        wire += chunk
+    return wire
 
 
 def check(client, path, reply, data_reply=None, args=("remember", "private"),
-          expected=None, invalid=False):
-    with socket.socket(socket.AF_UNIX) as listener:
-        listener.bind(str(path))
-        path.chmod(0o600)
-        listener.listen()
-        listener.settimeout(3)
-        proc = subprocess.Popen([client, path, "scout", *args],
-                                env={"MEMLIB_TEST_TOKEN": "ab"*32},
+          expected=None, invalid=False, auth="token"):
+    with endpoint(path) as (listener, target), tempfile.TemporaryDirectory() as home:
+        env = {}
+        if auth == "token":
+            env["MEMLIB_TEST_TOKEN"] = TOKEN
+        if auth == "endpoint":
+            creds = Path(home) / "credentials.json"
+            creds.write_text(json.dumps(dict(version=1, endpoint=target,
+                                             tokens=[dict(agent="scout", token=TOKEN)])))
+            creds.chmod(0o600)
+            env["BOTD_MEM_SOCKET_CREDENTIALS"] = str(creds)
+        proc = subprocess.Popen([client, target, "scout", *args], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             with listener.accept()[0] as conn:
-                conn.settimeout(3)
-                request = b""
-                while b"\r\n\r\n" not in request:
-                    chunk = conn.recv(4096)
-                    assert chunk
-                    request += chunk
-                assert request == (b"GET /v1/capabilities HTTP/1.1\r\nHost: localhost\r\n"
-                                   b"Connection: close\r\n\r\n")
+                assert read_head(conn) == DISCOVERY
                 conn.sendall(reply)
             if data_reply is not None:
                 with listener.accept()[0] as conn:
-                    conn.settimeout(3)
-                    wire = b""
-                    while b"\r\n\r\n" not in wire:
-                        chunk = conn.recv(4096)
-                        assert chunk
-                        wire += chunk
-                    head, body = wire.split(b"\r\n\r\n", 1)
+                    head, body = read_head(conn).split(b"\r\n\r\n", 1)
                     length = int(head.split(b"Content-Length: ")[1])
                     while len(body) < length:
                         chunk = conn.recv(4096)
                         assert chunk
                         body += chunk
                     assert b"Memory-Agent: scout" in head
-                    assert b"Authorization: Bearer " + b"ab"*32 in head
+                    assert b"Authorization: Bearer " + TOKEN.encode() in head
                     if args[0] == "page":
                         assert head.startswith(b"GET /v1/memories?limit=1&q=a%26b&kind=fact&cursor=a%2Bb%3D HTTP/1.1")
                     if args[0] == "remember":
@@ -65,7 +93,6 @@ def check(client, path, reply, data_reply=None, args=("remember", "private"),
             for stream in (proc.stdout, proc.stderr):
                 if stream:
                     stream.close()
-    path.unlink()
 
 
 def frame(data, status=200, extra=b""):
@@ -180,3 +207,55 @@ with tempfile.TemporaryDirectory(prefix="memlib-", dir=short_tmp) as home:
                           valid_text + " " * 1048576):
             path.write_text(malformed)
             reject()
+
+client = sys.argv[1]
+check(client, None, frame(good), args=("capabilities",), expected=valid, auth=None)
+check(client, None, frame(good), created, expected={"id": uid})
+check(client, None, frame(good), created, expected={"id": uid}, auth="endpoint")
+check(client, None, frame(good), created[:-1], invalid=True)
+
+with endpoint(None) as (listener, target):
+    args = [client, target, "scout", "remember", "private"]
+    result = subprocess.run(args, env={}, capture_output=True, timeout=5)
+    assert result.returncode == 1 and not result.stdout and b"framing" in result.stderr
+    assert not select.select([listener], [], [], 0)[0], "anonymous protected call dialed TCP"
+
+    with tempfile.TemporaryDirectory() as home:
+        creds = Path(home) / "credentials.json"
+        creds.write_text(json.dumps(dict(version=1, endpoint="tcp://127.0.0.2:80",
+                                         tokens=[dict(agent="scout", token=TOKEN)])))
+        creds.chmod(0o600)
+        result = subprocess.run(args, env={"BOTD_MEM_SOCKET_CREDENTIALS": str(creds)},
+                                capture_output=True, timeout=5)
+        assert result.returncode == 1 and not result.stdout and TOKEN.encode() not in result.stderr
+        assert not select.select([listener], [], [], 0)[0], "mismatched credentials dialed TCP"
+
+# Reserve a port without listening, so connect fails and no other process can take it.
+with socket.socket(socket.AF_INET) as bound:
+    bound.bind(("127.0.0.1", 0))
+    target = f"tcp://127.0.0.1:{bound.getsockname()[1]}"
+    result = subprocess.run([client, target, "scout", "capabilities"], env={},
+                            capture_output=True, timeout=4.5)
+    assert result.returncode == 1 and not result.stdout and b"I/O failed" in result.stderr
+
+with endpoint(None) as (listener, target):
+    with subprocess.Popen([client, target, "scout", "capabilities"], env={},
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            with listener.accept()[0] as conn:
+                assert read_head(conn) == DISCOVERY
+                start = time.monotonic()
+                # Keep poll readable throughout the budget without finishing the frame or sending EOF.
+                for byte in frame(good):
+                    elapsed = time.monotonic() - start
+                    assert elapsed < 3.75, "TCP receive deadline reset on a partial reply"
+                    conn.sendall(bytes([byte]))
+                    if select.select([conn], [], [], 0.25)[0]:
+                        assert conn.recv(1) == b""
+                        break
+                stdout, stderr = proc.communicate(timeout=1)
+                assert 2.5 <= time.monotonic() - start < 3.75
+                assert proc.returncode == 1 and not stdout and b"framing" in stderr
+        finally:
+            if proc.poll() is None:
+                proc.kill()

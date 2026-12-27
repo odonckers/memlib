@@ -1,0 +1,115 @@
+namespace memlib
+
+/// An owner-only local socket or a numeric TCP address.
+pub enum Endpoint { Unix { path: str }, Tcp { host: str, port: u16 } }
+
+fn unix_endpoint(path: str) -> Endpoint fails { Invalid } {
+  if !path.starts_with("/") || path.contains("\0") { fail Invalid {} }
+  .Unix { path: path.clone() }
+}
+
+pub fn parse_endpoint(raw: str) -> Endpoint fails { Invalid } {
+  for i in 0..raw.len() {
+    let b = raw.byte(i)
+    if b < 32 || b == 127 { fail Invalid {} }
+  }
+  if raw.starts_with("unix://") { return unix_endpoint(raw[7..raw.len()].clone())? }
+  if !raw.starts_with("tcp://") { return unix_endpoint(raw)? }
+  if raw.contains("%") { fail Invalid {} }
+  let addr = try { std.sys.SocketAddr.parse(raw[6..raw.len()])? } catch {
+    std.Malformed { .. } => fail Invalid {},
+  }
+  tcp_endpoint(addr)?
+}
+
+fn tcp_endpoint(addr: std.sys.SocketAddr) -> Endpoint fails { Invalid } {
+  let (host, port) = match addr {
+    .V4 { ip, port } => (ip.text(), port),
+    .V6 { ip, port, .. } => (ip.text(), port),
+  }
+  if port == 0 { fail Invalid {} }
+  .Tcp { host, port }
+}
+
+pub fn Endpoint.uri(ep: Endpoint) -> str {
+  match ep {
+    .Unix { path } => path.clone(),
+    .Tcp { host, port } => if host.contains(":") { "tcp://[$host]:$port" } else { "tcp://$host:$port" },
+  }
+}
+
+fn dial_unix(path: str) -> std.os.Fd needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  let .Some(uid) = std.os.current_euid() else { fail Invalid {} }
+  let st = std.os.lstat(path)?
+  if std.sys.stat_uid(st) != uid || (std.sys.stat_mode(st) & 0o170077) != 0o140000 {
+    fail Invalid {}
+  }
+  let fd = std.os.unix_connect_nonblocking(path)?
+  try {
+    if std.os.unix_peer(fd)?.uid() != uid { fail Invalid {} }
+  } catch {
+    Invalid {} => { std.os.close_quiet(move fd); fail Invalid {} },
+    std.os.Errno { code } => { std.os.close_quiet(move fd); fail std.os.Errno { code } },
+  }
+  move fd
+}
+
+fn dial(ep: Endpoint) -> std.os.Fd needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
+  match ep {
+    .Unix { path } => dial_unix(path)?,
+    .Tcp { host, port } => {
+      let addr = std.sys.SocketAddr.parse_ip(host, port)?
+      let fd = std.os.tcp_connect_addr(addr, .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
+      try { std.os.set_nonblocking(fd)? } catch {
+        std.os.Errno { code } => { std.os.close_quiet(move fd); fail std.os.Errno { code } },
+      }
+      move fd
+    },
+  }
+}
+
+fn deadline(ep: Endpoint) -> Option<u64> {
+  if ep is .Tcp { .. } { return .Some(std.perf.now_ns() + 3_000_000_000) }
+  .None
+}
+
+fn ready(fd: std.os.Fd, events: i16, end: Option<u64>)
+    needs { std.os.Libc } fails { Invalid, std.os.Errno } {
+  let timeout: i32 = 3000
+  if end is .Some(at) {
+    let now = std.perf.now_ns()
+    if now >= at { fail Invalid {} }
+    timeout = ((at - now + 999_999) / 1_000_000).to_i32()
+  }
+  let batch = std.os.poll_batch_fd(fd.borrow(), events)
+  if std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), timeout)? != 1 { fail Invalid {} }
+  if end is .Some(at) {
+    if std.perf.now_ns() >= at { fail Invalid {} }
+  }
+}
+
+fn transfer(ep: Endpoint, wire: str) -> str
+    needs { std.os.Libc } fails { Invalid, std.os.Errno, std.Malformed } {
+  let fd = dial(ep)?
+  defer std.os.close_quiet(move fd)
+  let data = std.bytes.of_str(wire)
+  let offset: u64 = 0
+  let send_end = deadline(ep)
+  while offset < data.len() {
+    ready(fd, std.os.POLLOUT, send_end)?
+    let sent = std.os.send(fd, data[offset..data.len()])?
+    if sent == 0 { fail Invalid {} }
+    offset = offset + sent
+  }
+  let recv_end = deadline(ep)
+  let bytes = std.bytes.Bytes.new()
+  let chunk = [0u8; 8192]
+  loop {
+    ready(fd, std.os.POLLIN, recv_end)?
+    let n = std.os.recv(fd, mut chunk)?
+    if n == 0 { break }
+    if bytes.len() + n > 8388608 { fail Invalid {} }
+    bytes.push_bytes(chunk[0..n])
+  }
+  bytes.to_str()?
+}

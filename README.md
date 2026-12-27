@@ -1,6 +1,6 @@
 # memlib
 
-`memlib` is the Blood (`0.0.22`) connector and query SDK for [memd](https://github.com/odonckers/memd). It sends typed Memory `0.1` and Priming `0.6-draft` requests over a private Unix socket. `memd` owns memory IDs, Markdown files, search indexes, locks, and access grants. `memlib` owns zero local storage.
+`memlib` is the Blood (`0.0.22`) connector and query SDK for [memd](https://github.com/odonckers/memd). It sends typed Memory `0.1` and Priming `0.6-draft` requests over an owner-only Unix socket or over TCP to a remote `memd`, such as on a NAS. `memd` owns memory IDs, Markdown files, search indexes, locks, and access grants. `memlib` has no local storage, index, or cache.
 
 [Save and read by ID](#save-and-read-by-id) · [Connect](#connect) · [Calls](#calls) · [Priming](#priming) · [Error handling](#error-handling) · [Architecture](docs/architecture.md) · [Verify](#verify)
 
@@ -89,26 +89,48 @@ with ExitStack() as stack:
 PY
 ```
 
-Add `memlib` to another Blood `0.0.22` package with `blood pkg add github:odonckers/memlib --name memlib --allow-ffi` or a local path dependency in `package.blood`. The calling executable must enable `ffi: .Some { value: Ffi { symbols: [] } }` so Blood permits `std.os.Libc` Unix socket calls.
+Add `memlib` to another Blood `0.0.22` package with `blood pkg add github:odonckers/memlib --name memlib --allow-ffi` or a local path dependency in `package.blood`. The calling executable must enable `ffi: .Some { value: Ffi { symbols: [] } }` so Blood permits `std.os.Libc` socket calls.
 
 ## Connect
 
-Choose one of three constructors in `memlib`:
+Use `memlib.connect_endpoint(raw, agent, token)` or `memlib.with_endpoint_credentials(raw, agent, path)` when the destination comes from configuration. `memlib.parse_endpoint(raw)` accepts `/abs/path`, `unix:///abs/path`, `tcp://192.0.2.10:8080`, or `tcp://[2001:db8::10]:8080`. It returns `Endpoint.Unix { path }` or `Endpoint.Tcp { host, port }`; `endpoint.uri()` formats it as a bare path or a canonical TCP URI. TCP accepts numeric IPv4 and IPv6 literals and ports `1`–`65535`.
+
+Transport-specific constructors:
 
 - `memlib.connect(socket, agent)` binds an absolute Unix socket path and lowercase ASCII agent name (1 to 64 bytes, `a-z`, `0-9`, `-`) without a bearer token.
 - `memlib.with_credentials(socket, agent, path)` reads a private [v1 credentials document](https://botd.sh/specs/memory#scoped-unix-credentials-version-1) before every exchange, including discovery.
 - `memlib.scoped(socket, agent, token)` binds a 64-character lowercase hexadecimal bearer token directly for synthetic tests.
+- `memlib.connect_tcp(host, port, agent, token)` binds a numeric IP address (no brackets around an IPv6 host argument) and requires a 64-character lowercase hexadecimal bearer token.
+- `memlib.connect_tcp_public(host, port, agent)` and `memlib.connect_endpoint(raw, agent, .None)` on TCP support anonymous `capabilities()` discovery. Protected calls fail locally with `Invalid` before opening a connection unless a bearer or credentials file was configured.
 
 Keep credentials out of command-line arguments and logs. The `example.main` client reads a credentials path from `BOTD_MEM_SOCKET_CREDENTIALS` or a test token from `MEMLIB_TEST_TOKEN`, and rejects setting both at once.
 
-When using `with_credentials`, the file at `path` must satisfy all of these rules on the opened file descriptor:
+Both credential-file constructors validate the opened descriptor and its contents:
 
 1. Regular file opened with `O_NOFOLLOW` (symlinks fail).
 2. Owned by the current effective UID with mode `0600` and link count `1`.
 3. Size at most 1 MiB.
-4. Exact JSON keys (`version: 1`, `socket`, `tokens`), matching `socket`, unique agent names and tokens, no `person` agent entry, and an entry matching `agent`.
+4. Exact JSON keys: `version: 1`, `tokens`, and exactly one of `socket` or `endpoint`. A legacy `socket` value matches the absolute Unix path; `endpoint` must match the supplied destination verbatim, including any `unix://` prefix or IPv6 spelling. TCP requires `endpoint`. Tokens must have unique agent names and bearer values, no `person` entry, and an entry matching `agent`.
 
-Before every socket write, `memlib` verifies the socket file is owned by the current effective UID, has an owner-only mode with no group or other permission bits, and matches the kernel peer UID after connecting. Capability discovery (`GET /v1/capabilities`) runs anonymously before every typed call and requires Memory `0.1`, Priming `0.6-draft`, and the target operation in `calls`.
+On Unix, `memlib` verifies that the socket file is owned by the current effective UID, has no group or other permission bits, and matches the kernel peer UID after connecting. On both transports, capability discovery (`GET /v1/capabilities`) runs anonymously before every typed call and requires Memory `0.1`, Priming `0.6-draft`, and the target operation in `calls`.
+
+### Remote NAS
+
+For a NAS running a TCP-enabled `memd`, use its numeric address on a trusted private network or encrypted tunnel. TCP carries plain HTTP, including the bearer; it does not provide TLS or authenticate the server.
+
+```sh
+# Replace the example address with the NAS address and port.
+endpoint=tcp://192.0.2.10:8080
+./client "$endpoint" scout capabilities
+BOTD_MEM_SOCKET_CREDENTIALS="$HOME/.config/memlib/nas.json" \
+  ./client "$endpoint" scout recall orchard
+```
+
+Set `nas.json` to mode `0600`. Its `endpoint` must match `$endpoint` exactly, and its token must match a scoped grant provisioned on the NAS:
+
+```json
+{"version":1,"endpoint":"tcp://192.0.2.10:8080","tokens":[{"agent":"scout","token":"<64 lowercase hex characters>"}]}
+```
 
 ## Calls
 
@@ -136,18 +158,18 @@ When `standing.unchanged` is `true`, `memlib` verifies that the returned `standi
 Handle these failure types at the caller boundary:
 
 - `memlib.Rejection { code, message }` represents a protocol refusal. Branch on `code`: `incompatible` and `unsupported` come from capability negotiation; `forbidden`, `bad_request`, `not_found`, and `conflict` come from `memd`.
-- `memlib.Invalid {}` represents local input validation failure, bad credentials file or socket permissions, peer UID mismatch, idle timeout, malformed HTTP framing, or response identity mismatch (`id` or `mind`).
+- `memlib.Invalid {}` represents local input validation failure, missing TCP credentials for a protected call, bad credentials file or socket permissions, peer UID mismatch, send/receive timeout, malformed HTTP framing, or response identity mismatch (`id` or `mind`).
 - `std.os.Errno`, `std.json.Bad`, and `std.Malformed` propagate OS socket/file errors, JSON decode failures, and invalid UUID or UTF-8 bytes.
 
 Limits and transport guarantees:
 
 - Replies including HTTP headers are capped at 8 MiB.
-- Each `poll()` call waits up to 3 seconds for read or write readiness.
+- Unix reads and writes have a 3-second idle timeout. TCP allows up to 3 seconds to dial, 3 seconds total to send, and 3 seconds total to receive through EOF, per connection.
 - Every call uses a fresh connection and never retries automatically. If a write reply is lost, read state back before retrying.
 
 ## Architecture
 
-See [docs/architecture.md](docs/architecture.md) for Mermaid diagrams covering the `memlib` and `memd` system boundary, workspace layout, request and credential flow, and the transport seam for future remote NAS connections.
+See [docs/architecture.md](docs/architecture.md) for Mermaid diagrams covering the `memlib` and `memd` system boundary, workspace layout, request and credential flow, and both transports.
 
 ## Verify
 
@@ -159,7 +181,7 @@ blood test --engine vm
 bash example/verify.sh
 ```
 
-`example/verify.sh` checks the workspace, runs VM tests, builds `example.main`, runs negative framing and credential tests (`example/negotiation_test.py`), tests live socket calls and credential rotation (`example/socket_test.py`), and replays the 24 pinned Memory v1 exchanges against Blood `memd`.
+`example/verify.sh` checks the workspace, runs VM tests, builds `example.main`, tests negotiation, framing, and credentials with mock Unix and TCP peers (`example/negotiation_test.py`), tests live Unix socket calls and credential rotation (`example/socket_test.py`), and replays the 24 pinned Memory v1 exchanges against Blood `memd`.
 
 To point `example/verify.sh` at a prebuilt `memd` binary, pass `MEMD_BIN`:
 
