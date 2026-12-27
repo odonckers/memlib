@@ -7,12 +7,9 @@ fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
   if args.len() == 3 && args[2] != "capabilities" && args[2] != "export" { fail memlib.Invalid {} }
   let c = if credentials is .Some(path) {
     if token is .Some(_) { fail memlib.Invalid {} }
-    memlib.with_credentials(args[0], args[1], path)?
+    memlib.with_endpoint_credentials(args[0], args[1], path)?
   } else {
-    match token {
-      .Some(value) => memlib.scoped(args[0], args[1], value)?,
-      .None => memlib.connect(args[0], args[1])?,
-    }
+    memlib.connect_endpoint(args[0], args[1], token)?
   }
   match args[2] {
     "exchange" => {
@@ -87,10 +84,10 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Stdio } {
       2
     },
     memlib.Invalid {} => {
-      std.sys.Stdio.eprintln("Check socket, agent, operation, arguments and HTTP framing.")
+      std.sys.Stdio.eprintln("Check endpoint, credentials, agent, operation, arguments and HTTP framing.")
       1
     },
-    std.os.Errno { .. } => { std.sys.Stdio.eprintln("Unix socket I/O failed."); 1 },
+    std.os.Errno { .. } => { std.sys.Stdio.eprintln("Socket or credential I/O failed."); 1 },
     _ => { std.sys.Stdio.eprintln("Invalid UUID, JSON, UTF-8 or output stream."); 1 },
   }
 }

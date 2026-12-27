@@ -210,6 +210,79 @@ def exercise(client, server, root):
                 stream.close()
 
 
+    # Exercise opt-in TCP transport against the same memd binary (capabilities, CRUD,
+    # rotating endpoint-bound credentials, revocation, and unreachable port fail-closed).
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_port:
+        probe_port.bind(("127.0.0.1", 0))
+        tcp_port = probe_port.getsockname()[1]
+    tcp_endpoint = f"tcp://127.0.0.1:{tcp_port}"
+    tcp_creds = root / "tcp-credentials.json"
+
+    def rotate_tcp(token):
+        tokens["scout"] = token
+        grant(tokens)
+        entries = [dict(agent=name, token=value) for name, value in tokens.items()]
+        with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as out:
+            json.dump(dict(version=1, endpoint=tcp_endpoint, tokens=entries), out)
+        os.chmod(out.name, 0o600)
+        os.replace(out.name, tcp_creds)
+
+    def call_tcp(*args, agent="scout", error=None, use_creds=False, anon=False):
+        run_env = {}
+        if use_creds:
+            run_env["BOTD_MEM_SOCKET_CREDENTIALS"] = str(tcp_creds)
+        elif not anon:
+            run_env["MEMLIB_TEST_TOKEN"] = tokens[agent]
+        p = subprocess.run([client, tcp_endpoint, agent, *args], capture_output=True,
+                           env=run_env, timeout=5, text=True)
+        if error:
+            assert p.returncode == 2 and p.stderr.startswith(error + ":"), p
+            assert not p.stdout
+            return
+        assert p.returncode == 0, p
+        return json.loads(p.stdout)
+
+    # Unreachable closed TCP port fails closed before starting listener
+    closed = subprocess.run([client, tcp_endpoint, "scout", "capabilities"],
+                            capture_output=True, env={}, timeout=5, text=True)
+    assert closed.returncode == 1, closed
+
+    rotate_tcp("11" * 32)
+    tcp_service = subprocess.Popen([server, "serve", "--listen", f"127.0.0.1:{tcp_port}"], env=env, umask=0o077)
+    try:
+        for _ in range(200):
+            assert tcp_service.poll() is None
+            try:
+                with socket.create_connection(("127.0.0.1", tcp_port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(.02)
+        else:
+            raise TimeoutError(tcp_endpoint)
+        assert call_tcp("capabilities", anon=True)["server"]["name"] == "memd"
+        anon_write = subprocess.run([client, tcp_endpoint, "scout", "remember", "blocked"],
+                                    capture_output=True, env={}, timeout=5, text=True)
+        assert anon_write.returncode == 1, anon_write
+        tcp_id = call_tcp("remember-kind", "intent", "tcp orchard note", use_creds=True)["id"]
+        assert call_tcp("read", tcp_id, use_creds=True)["kind"] == "intent"
+        rotate_tcp("22" * 32)
+        assert call_tcp("read", tcp_id, use_creds=True)["id"] == tcp_id
+        grant(["chief"])
+        call_tcp("read", tcp_id, error="forbidden", use_creds=True)
+        grant(tokens)
+        assert call_tcp("forget", tcp_id, use_creds=True) is None
+    finally:
+        if tcp_service.poll() is None:
+            tcp_service.terminate()
+            try:
+                tcp_service.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                tcp_service.kill()
+                tcp_service.wait(timeout=5)
+        else:
+            tcp_service.wait(timeout=5)
+
+
 def short_tmp():
     return "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
 

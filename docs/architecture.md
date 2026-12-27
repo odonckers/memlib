@@ -1,6 +1,6 @@
 # Architecture
 
-`memlib` is the Blood (`0.0.22`) client SDK for `memd`. It speaks the Memory v1 and Priming `0.6-draft` HTTP/1.1 protocol over a local Unix socket and owns zero memory storage.
+`memlib` is the Blood (`0.0.22`) client SDK for `memd`. It speaks the Memory v1 and Priming `0.6-draft` HTTP/1.1 protocol over an owner-only local Unix socket or a remote TCP address. It has no local storage, indexing, or caching.
 
 ## System boundary
 
@@ -12,20 +12,21 @@ flowchart LR
 
     subgraph memlib_boundary["memlib (connector and query SDK)"]
         SDK --> Creds["credentials.blood\n(v1 credential file checks)"]
-        SDK --> Client["client.blood\n(Unix socket, HTTP/1.1 framing,\ncapability negotiation)"]
+        SDK --> Client["client.blood\n(HTTP/1.1 framing,\ncapability negotiation)"]
+        Client --> Transport["transport.blood\n(Endpoint, dialing and deadlines)"]
         SDK --> Curation["curation.blood\n(NewMemory, Patch, pin, export/import)"]
         SDK --> Priming["priming.blood\n(PrimeRequest, Standing, Layer)"]
     end
 
-    Client -- "HTTP/1.1 over owner-only Unix socket\n(Memory 0.1 + Priming 0.6-draft)" --> Daemon
+    Transport -- "HTTP/1.1 over Unix or TCP\n(Memory 0.1 + Priming 0.6-draft)" --> Daemon
 
     subgraph memd_boundary["memd (daemon and storage)"]
-        Daemon["memd HTTP server\n(peer UID + grant policy)"] --> Store["memd store\n(Markdown files, index, locks)"]
+        Daemon["memd HTTP server\n(transport checks + grant policy)"] --> Store["memd store\n(Markdown files, index, locks)"]
         Store --> Disk[("Local filesystem\n(XDG data and runtime dirs)")]
     end
 ```
 
-`memlib` never opens memory files, never writes to the memory directory, and never interprets paths returned by `export_files()` as filesystem targets. Every memory mutation and query crosses the Unix socket boundary to `memd`.
+`memlib` never opens memory files, never writes to the memory directory, and never interprets paths returned by `export_files()` as filesystem targets. Every memory mutation and query goes to `memd`.
 
 ## Internal Blood workspace
 
@@ -38,7 +39,8 @@ flowchart TB
     subgraph lib["Package: memlib (root)"]
         PKG1["package.blood\nffi: []"]
         CL["client.blood\nClient, connect, scoped, exchange,\nremember, read, edit, recall, list,\nprime, capabilities, forget"]
-        CR["credentials.blood\nwith_credentials, fstat/O_NOFOLLOW,\nstrict v1 JSON validation"]
+        TR["transport.blood\nEndpoint parsing, Unix and TCP I/O"]
+        CR["credentials.blood\nwith_credentials, with_endpoint_credentials,\nfstat/O_NOFOLLOW, exact destination binding"]
         CU["curation.blood\ncreate, patch, pin,\nexport_files, import_files"]
         PR["priming.blood\nprime_with, Standing cache check,\nUUID verification"]
         CT["client_tests.blood\nVM unit tests"]
@@ -60,7 +62,7 @@ Both packages declare `ffi: .Some { value: Ffi { symbols: [] } }` so Blood grant
 
 ## Request, negotiation, and credentials flow
 
-Every typed call opens a fresh Unix socket connection for capability discovery and a second fresh connection for the operation itself. The client never pools connections and never retries a request automatically.
+Every protected typed call opens a fresh connection for capability discovery and a second fresh connection for the operation itself. The client never pools connections or retries requests automatically.
 
 ```mermaid
 sequenceDiagram
@@ -68,25 +70,25 @@ sequenceDiagram
     participant Caller
     participant Client as memlib Client
     participant Creds as credentials.blood
-    participant Sock as Unix socket (memd)
+    participant Sock as memd via Unix or TCP
 
     Caller->>Client: read(id) / remember(...) / prime_with(...)
-    alt with_credentials(socket, agent, path)
+    alt Client configured with a credential file
         Client->>Creds: authorization(c)
         Creds->>Creds: open(O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         Creds->>Creds: fstat: euid match, mode 0100600, nlink == 1, size <= 1 MiB
-        Creds->>Creds: parse strict v1 JSON, exact keys, matching socket and agent
+        Creds->>Creds: parse strict v1 JSON, exact keys, matching destination and agent
         Creds-->>Client: Authorization: Bearer <token> header (or fail Invalid)
     end
 
-    Client->>Sock: lstat(socket): verify owner euid and mode 0140000 (no group/other bits)
-    Client->>Sock: connect + unix_peer().uid() == euid
+    Client->>Client: reject protected TCP call without a bearer before dialing
+    Client->>Sock: dial (Unix owner/mode and peer UID checks, or TCP connect deadline)
     Client->>Sock: GET /v1/capabilities HTTP/1.1 (anonymous, Connection: close)
     Sock-->>Client: 200 OK { protocol: "0.1", priming: "0.6-draft", calls: [...] }
     Client->>Client: verify protocol, priming version, and advertised call
 
     alt Operation is not capabilities
-        Client->>Sock: new connection + peer UID check
+        Client->>Sock: dial again with the same transport checks
         Client->>Sock: <METHOD> <PATH> HTTP/1.1 + Memory-Agent + Authorization + Content-Length
         Sock-->>Client: HTTP/1.1 status + Content-Length JSON (or 204 empty)
         Client->>Client: validate HTTP framing, status, UUIDs, and record.mind == agent
@@ -98,12 +100,14 @@ Security invariants enforced at the client boundary:
 
 - Credential files are validated on the open file descriptor before connecting, so invalid or world-readable files fail before any socket bytes are sent.
 - Capability discovery never sends a bearer token.
-- Response framing rejects `Transfer-Encoding`, duplicate `Content-Length`, non-JSON content types on non-204 responses, payloads above 8 MiB, and idle reads or writes exceeding 3 seconds per poll.
+- Response framing rejects `Transfer-Encoding`, duplicate `Content-Length`, and non-JSON content types on non-204 responses. The transport caps replies at 8 MiB.
 - Typed reads (`read`, `edit`, `patch`, `pin`, `list`) reject responses whose returned `id` or `mind` disagrees with the request.
 
-## Local Unix socket and future remote transport seam
+## Unix and TCP transport
 
-Today `client.blood` couples `Client` to a local owner-only Unix socket inside the private `send(c: Client, wire: str)` helper. All higher-level modules (`curation.blood`, `priming.blood`, and the typed methods on `Client`) depend only on `Client.exchange()` and `request<T>()`, never on socket file descriptors.
+`Client` binds an `Endpoint` to one agent. `parse_endpoint` accepts an absolute path, a `unix://` URI, or a `tcp://` URI with a numeric IP and nonzero port. `Endpoint.uri()` formats the destination, while `with_endpoint_credentials` preserves the supplied spelling for exact v1 `endpoint` matching. Legacy `socket` documents bind to the absolute Unix path.
+
+`connect_tcp(host, port, agent, token)` requires a bearer for protected NAS calls; `connect_tcp_public(host, port, agent)` supports anonymous discovery. Use TCP on a trusted private network or encrypted tunnel: the SDK transmits plain HTTP and does not authenticate the server.
 
 ```mermaid
 flowchart TB
@@ -114,16 +118,16 @@ flowchart TB
     API --> EX
     EX --> HTTP
 
-    subgraph transport["Transport seam (current send() boundary)"]
+    subgraph transport["transport.blood (transfer boundary)"]
         direction LR
-        LOCAL["Current: Local UnixSocket transport\n- lstat(socket) owner-only mode (no group/other bits)\n- unix_connect_nonblocking + peer UID\n- poll(3000 ms) + 8 MiB cap"]
-        REMOTE["Future: Remote NAS / network transport\n- TLS client/server authentication\n- remote endpoint + scoped bearer\n- same Memory 0.1 + Priming 0.6-draft contract"]
+        LOCAL["Unix\n- lstat for owner-only socket\n- nonblocking connect + peer UID\n- 3 s idle read/write timeout"]
+        REMOTE["TCP\n- 3 s connect timeout\n- nonblocking socket\n- separate absolute 3 s send/receive deadlines"]
     end
 
     HTTP --> LOCAL
-    HTTP -. "planned seam" .-> REMOTE
+    HTTP --> REMOTE
     LOCAL --> MEMD_LOCAL["Local memd daemon"]
-    REMOTE -. "over network" .-> MEMD_REMOTE["Remote memd daemon (NAS)"]
+    REMOTE --> MEMD_REMOTE["Remote memd daemon (NAS)"]
 ```
 
-Keeping storage out of `memlib` keeps the protocol layer independent of the socket. Adding remote NAS transport will introduce a `Transport` abstraction beneath `Client.exchange()` and lift the current absolute-Unix-socket path checks in `client.blood` (`connect`) and `credentials.blood` (`with_credentials` and `select_grant`), while keeping every typed struct, capability check, and error type unchanged.
+`transport.blood` owns socket file descriptors and returns the bytes of one exchange as UTF-8. TCP deadlines use a monotonic clock and span every partial write or read, including response EOF. The typed API, capability negotiation, and HTTP framing are shared across both transports.
