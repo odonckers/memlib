@@ -142,14 +142,32 @@ def exercise(client, server, root):
             assert call("read", mid) == baseline
 
         payload = {"cited": ["abc"], "turn": 42, "context": {"seen": True}}
-        call("create", json.dumps(payload), error="unsupported")
-        call("clear", mid, error="unsupported")
+        ep_id = call("create", json.dumps(payload))["id"]
+        ep = call("read", ep_id)
+        assert ep["kind"] == "episode" and ep["content"] == "Orchard harvest"
+        assert ep["channel_id"] == "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
+        assert ep["subject_ids"] == ["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e90"]
+        assert ep["valid_to"] == "2035-01-01T00:00:00Z"
+        assert ep["source_type"] == "conversation" and ep["payload"] == payload
+        assert [m["id"] for m in call("list-kind", "episode")["memories"]] == [ep_id]
+
+        cleared = call("clear", ep_id)
+        assert cleared["kind"] == "fact" and cleared["valid_to"] is None and cleared["subject_ids"] == []
+        assert call("list-kind", "episode")["memories"] == []
         assert call("read", mid) == baseline
+
+        extra_ids = [ep_id]
+        for kind in ("intent", "skill", "trait", "narrative", "belief"):
+            kid = call("remember-kind", kind, f"typed {kind} record")["id"]
+            rec = call("read", kid)
+            assert rec["kind"] == kind and rec["content"] == f"typed {kind} record"
+            assert [m["id"] for m in call("list-kind", kind)["memories"]] == [kid]
+            extra_ids.append(kid)
 
         archive = {"files": []}
         if "export" in calls:
             archive = call("export")
-            assert len(archive["files"]) == 1
+            assert len(archive["files"]) == 1 + len(extra_ids)
         else:
             call("export", error="unsupported")
 
@@ -159,6 +177,9 @@ def exercise(client, server, root):
         else:
             call("import", json.dumps(archive), error="unsupported")
             assert call("read", mid) == baseline
+
+        for xid in extra_ids:
+            assert call("forget", xid) is None
 
     # Keep one client alive across a restart and replace both grants atomically.
     rotate("de" * 32)

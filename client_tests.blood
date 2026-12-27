@@ -16,6 +16,17 @@ test "absent creation fields and explicit edit clearing" {
   assert create_body(NewMemory { kind: "fact", content: "tea" }) == "{\"kind\":\"fact\",\"content\":\"tea\"}"
   assert patch_body(Patch { valid_to: .Clear }) == "{\"valid_to\":null}"
   assert patch_body(Patch { kind: .Some("trait") }) == "{\"kind\":\"trait\"}"
+  assert patch_body(Patch { channel_id: .Clear, source_type: .Some("user_stated") }) == "{\"channel_id\":null,\"source_type\":\"user_stated\"}"
+}
+
+test "all seven memory kinds serialize cleanly in NewMemory and Patch" {
+  let kinds: Vec<str> = ["fact", "episode", "intent", "skill", "trait", "narrative", "belief"]
+  for k in kinds {
+    let body = create_body(NewMemory { kind: k.clone(), content: "sample" })
+    assert body == "{\"kind\":\"$k\",\"content\":\"sample\"}"
+    let patch = patch_body(Patch { kind: .Some(k.clone()) })
+    assert patch == "{\"kind\":\"$k\"}"
+  }
 }
 
 test "Priming carries channel, event, cache and all layer budgets" {

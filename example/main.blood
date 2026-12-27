@@ -27,6 +27,13 @@ fn run(args: Vec<str>, token: Option<str>, credentials: Option<str>) -> str
       std.json.encode(c.list(memlib.Query { q: .Some(args[3].clone()), kinds: ["fact"], limit: 1, cursor })?)
     },
     "remember" => std.json.encode(c.remember("fact", args[3])?),
+    "remember-kind" => {
+      if args.len() != 5 { fail memlib.Invalid {} }
+      std.json.encode(c.remember(args[3], args[4])?)
+    },
+    "list-kind" => {
+      std.json.encode(c.list(memlib.Query { kinds: [args[3].clone()], limit: 50 })?)
+    },
     "reconnect" => {
       let id = std.Uuid.parse(args[3])?
       let first = c.read(id)?
