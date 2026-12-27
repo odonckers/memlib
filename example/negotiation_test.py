@@ -315,7 +315,9 @@ with socket.socket(socket.AF_INET) as bound:
     target = f"tcp://127.0.0.1:{bound.getsockname()[1]}"
     result = subprocess.run([client, target, "scout", "capabilities"], env={},
                             capture_output=True, timeout=4.5)
-    assert result.returncode == 1 and not result.stdout and b"I/O failed" in result.stderr
+    assert result.returncode == 1 and not result.stdout and (
+        b"I/O failed" in result.stderr or b"timed out" in result.stderr
+    )
 
 with endpoint(None) as (listener, target):
     with subprocess.Popen([client, target, "scout", "capabilities"], env={},
@@ -334,7 +336,7 @@ with endpoint(None) as (listener, target):
                         break
                 stdout, stderr = proc.communicate(timeout=1)
                 assert 2.5 <= time.monotonic() - start < 3.75
-                assert proc.returncode == 1 and not stdout and b"framing" in stderr
+                assert proc.returncode == 1 and not stdout and b"timed out" in stderr
         finally:
             if proc.poll() is None:
                 proc.kill()

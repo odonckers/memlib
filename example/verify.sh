@@ -12,7 +12,7 @@ work=$(mktemp -d "$tmp_base/memlib-verify.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 blood check
-blood test --engine vm
+blood test --engine native
 blood build example.main -o "$work/client"
 python3 -B example/negotiation_test.py "$work/client"
 

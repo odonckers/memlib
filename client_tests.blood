@@ -11,22 +11,26 @@ test "parse and format Unix and numeric TCP endpoints" {
   assert parse_endpoint("/abs/path")?.uri() == "/abs/path"
   assert parse_endpoint("unix:///abs/path")?.uri() == "/abs/path"
   assert parse_endpoint("tcp://127.0.0.1:65535")?.uri() == "tcp://127.0.0.1:65535"
+  assert parse_endpoint("tcp://localhost:80")?.uri() == "tcp://127.0.0.1:80"
   let ep = parse_endpoint("tcp://[0:0:0:0:0:0:0:1]:80")?
   assert ep.uri() == "tcp://[::1]:80"
   let .Tcp { host, port } = ep else { fail Invalid {} }
   assert host == "::1" && port == 80
   for raw in ["relative", "unix://relative/path", "/abs\r\nX: b", "tcp://127.0.0.1:0",
-              "tcp://127.0.0.1:65536", "tcp://localhost:80", "tcp://::1:80",
+              "tcp://127.0.0.1:65536", "tcp://localhost:0", "tcp://localhost:65536",
+              "tcp://localhost:80/path", "tcp://example.com:80", "tcp://::1:80",
               "tcp://127.0.0.1:80\r\n", "tcp://127.0.0.1:80/path", "tcp://[::1]:80?q=1"] {
     assert (try parse_endpoint(raw)).is_err()
   }
 }
 
-test "TCP constructors require numeric IPs, valid agents and valid supplied tokens" {
+test "TCP constructors accept numeric IPs and localhost with valid agents and tokens" {
   let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   assert (try connect_tcp("127.0.0.1", 80, "scout", token)).is_ok()
   assert (try connect_tcp("::1", 80, "scout", token)).is_ok()
-  assert (try connect_tcp("localhost", 80, "scout", token)).is_err()
+  let local = connect_tcp("localhost", 80, "scout", token)?
+  assert local.endpoint.uri() == "tcp://127.0.0.1:80"
+  assert (try connect_tcp("example.com", 80, "scout", token)).is_err()
   assert (try connect_tcp("127.0.0.1", 0, "scout", token)).is_err()
   assert (try connect_tcp("127.0.0.1", 80, "a\r\nX: b", token)).is_err()
   assert (try connect_tcp("127.0.0.1", 80, "scout", "")).is_err()
@@ -198,4 +202,277 @@ test "decode all five Phase 3 responses" {
   assert dream.skipped_protected == 2 && dream.active_day == 7
   let working = std.json.decode<WorkingSelf>("{\"agent\":\"scout\",\"goals\":[\"tea\"]}")?
   assert working.agent == "scout" && working.goals[0] == "tea"
+}
+
+test "Client timeout defaults to 3000ms and clamps below 10ms" {
+  let base = connect("/unused", "scout")?
+  assert base.timeout_ms() == 3000
+  let tuned = base.with_timeout(500)
+  assert tuned.timeout_ms() == 500
+  assert base.timeout_ms() == 3000
+  assert base.with_timeout(0).timeout_ms() == 10
+  assert base.with_timeout(9).timeout_ms() == 10
+  assert base.with_timeout(10).timeout_ms() == 10
+}
+
+test "TurnPrimeRequest serialization carries audience, channel, standing_hash, budget, goals and timeout_ms" {
+  let simple = TurnPrimeRequest.for_text("hello")
+  assert simple.kind == "message" && simple.standing_budget == 1500 && simple.cued_budget == 1500
+  assert simple.timeout_ms == 0 && simple.goals.is_empty()
+
+  let req = TurnPrimeRequest {
+    text: "deploy checklist",
+    kind: "routine",
+    channel_id: .Some("01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"),
+    audience_id: .Some("team-ops"),
+    standing_hash: .Some("hash-v1"),
+    standing_budget: 900,
+    cued_budget: 600,
+    goals: ["verify rollout"],
+    timeout_ms: 250,
+  }
+  let body = prime_body(req.to_prime_request())
+  assert !body.contains("\"cues\"")
+  let cursor = std.json.Cursor.new(std.bytes.of_str(body))
+  assert cursor.field("event")?.field("text")?.as_str()? == "deploy checklist"
+  assert cursor.field("event")?.field("kind")?.as_str()? == "routine"
+  assert cursor.field("channel_id")?.as_str()? == "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"
+  assert cursor.field("audience_id")?.as_str()? == "team-ops"
+  assert cursor.field("standing_hash")?.as_str()? == "hash-v1"
+  assert cursor.field("budget")?.field("standing")?.as_u64()? == 900
+  assert cursor.field("budget")?.field("cued")?.as_u64()? == 600
+  assert cursor.field("timeout_ms")?.as_u64()? == 250
+  assert body.contains("\"goals\":[\"verify rollout\"]")
+
+  let with_cues = prime_body(PrimeRequest {
+    event: Event {
+      text: "tea",
+      cues: .Some(Cues { who: ["Alice"], where_at: ["kitchen"] }),
+    },
+    audience_id: .Some("person"),
+    timeout_ms: .Some(400),
+  })
+  let cc = std.json.Cursor.new(std.bytes.of_str(with_cues))
+  assert cc.field("audience_id")?.as_str()? == "person"
+  assert cc.field("timeout_ms")?.as_u64()? == 400
+  assert with_cues.contains("\"where\":[\"kitchen\"]")
+  assert with_cues.contains("\"who\":[\"Alice\"]")
+
+  let created = create_body(NewMemory {
+    kind: "fact",
+    content: "learned from episode",
+    outcome_signals: .Some(["correction", "high_stakes"]),
+    derived_from: .Some(["01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f"]),
+  })
+  assert created.contains("\"outcome_signals\":[\"correction\",\"high_stakes\"]")
+  assert created.contains("\"derived_from\":[\"01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e9f\"]")
+}
+
+test "Query encodes audience_id, cue, weight, superseded and faded filters" {
+  assert list_path(Query {})? == "/v1/memories?limit=50"
+  let full = list_path(Query {
+    q: .Some("a&b"),
+    kinds: ["fact", "skill"],
+    pinned: true,
+    limit: 25,
+    cursor: .Some("c+1"),
+    audience_id: .Some("bot/alpha"),
+    cue: .Some("topic:tea"),
+    cues: ["who:Alice"],
+    include_weights: true,
+    include_superseded: true,
+    include_faded: .Some(false),
+  })?
+  assert full == "/v1/memories?limit=25&q=a%26b&kind=fact&kind=skill&pinned=true&audience_id=bot%2Falpha&cue=topic%3Atea&cue=who%3AAlice&include_weights=true&include_superseded=true&include_faded=false&cursor=c%2B1"
+  assert list_path(Query { include_faded: .Some(true) })? == "/v1/memories?limit=50&include_faded=true"
+}
+
+test "MemError classification maps timeout, unavailable, auth, incompatible and rejection codes" {
+  assert classify_errno(std.os.ETIMEDOUT).code() == "timeout"
+  assert classify_errno(std.os.EACCES).code() == "auth_denied"
+  assert classify_errno(std.os.EPERM).code() == "auth_denied"
+  assert classify_errno(std.os.ENOENT).code() == "unavailable"
+  assert classify_errno(std.os.ECONNREFUSED).code() == "unavailable"
+  assert classify_rejection("forbidden", "denied").code() == "auth_denied"
+  assert classify_rejection("unauthorized", "denied").code() == "auth_denied"
+  assert classify_rejection("incompatible", "old").code() == "incompatible"
+  assert classify_rejection("unsupported", "no prime").code() == "incompatible"
+  assert classify_rejection("bad_request", "empty").code() == "rejected"
+}
+
+test "prime_for_turn degrades as unavailable on nonexistent Unix socket and closed TCP port" {
+  provide { std.os.Libc, std.sys.Net.Live } {
+    let unix_client = connect("/tmp/memlib-nonexistent-socket-15.sock", "scout")?.with_timeout(200)
+    let unix_out = unix_client.prime_for_turn(TurnPrimeRequest.for_text("hello"))
+    let .Degraded { code: ucode, warning: uwarn, elapsed_ms: uelapsed } = unix_out else {
+      fail Invalid {}
+    }
+    assert ucode == "unavailable" && !uwarn.is_empty() && uelapsed < 500
+
+    let closed_port = {
+      let probe = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 })?
+      defer std.sys.Net.close_quiet(move probe)
+      std.sys.Net.local_port(probe)?
+    }
+
+    let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let tcp_client = connect_tcp("localhost", closed_port, "scout", token)?.with_timeout(200)
+    let tcp_out = tcp_client.prime_for_turn(TurnPrimeRequest.for_text("hello"))
+    let .Degraded { code: tcode, warning: twarn, elapsed_ms: telapsed } = tcp_out else {
+      fail Invalid {}
+    }
+    assert tcode == "unavailable" && !twarn.is_empty() && telapsed < 500
+  }
+}
+
+test "prime_for_turn and exchange return timeout on stalled Unix and TCP peers" {
+  provide { std.os.Libc, std.sys.Net.Live } {
+    let sock_path = "/tmp/ml15-${std.perf.now_ns()}.sock"
+    let unix_listener = std.os.unix_listen_with_mode(sock_path, 8, 0o600)?
+    defer {
+      std.os.close_quiet(move unix_listener)
+      let _ = try std.os.unlink(sock_path)
+    }
+
+    let unix_client = connect(sock_path, "scout")?.with_timeout(80)
+    let unix_out = unix_client.prime_for_turn(TurnPrimeRequest.for_text("hello"))
+    let .Degraded { code: ucode, warning: uwarn, elapsed_ms: uelapsed } = unix_out else {
+      fail Invalid {}
+    }
+    assert ucode == "timeout" && !uwarn.is_empty() && uelapsed >= 50 && uelapsed < 1500
+
+    // Verify low-level exchange/capabilities fails with Timeout {}, never Invalid {}.
+    let timed_out = false
+    try {
+      let _ = unix_client.capabilities()?
+    } catch {
+      Timeout {} => { timed_out = true },
+      _ => { timed_out = false },
+    }
+    assert timed_out
+
+    let tcp_listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 8 })?
+    defer std.sys.Net.close_quiet(move tcp_listener)
+    let tcp_port = std.sys.Net.local_port(tcp_listener)?
+
+    let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let tcp_client = connect_tcp("localhost", tcp_port, "scout", token)?
+    let tcp_out = tcp_client.prime_for_turn(TurnPrimeRequest { text: "hello", timeout_ms: 80 })
+    let .Degraded { code: tcode, warning: twarn, elapsed_ms: telapsed } = tcp_out else {
+      fail Invalid {}
+    }
+    assert tcode == "timeout" && !twarn.is_empty() && telapsed >= 50 && telapsed < 1500
+  }
+}
+
+test "capability caching skips redundant /v1/capabilities checks and resets cleanly" {
+  provide { std.os.Libc } {
+    let c = connect("/tmp/memlib-cache-never-exists-15.sock", "scout")?.with_timeout(150)
+    assert c.cached_capabilities() is .None
+
+    // Pre-seed cache without "prime" advertised: client must reject via cache without dialing.
+    c.cached_caps = .Some(Capabilities {
+      protocol: "0.1",
+      priming: "0.6-draft",
+      server: Server { name: "memd", version: "0.1.0" },
+      calls: ["remember", "list"],
+    })
+    assert c.cached_capabilities() is .Some(_)
+    let from_cache = c.prime_for_turn(TurnPrimeRequest.for_text("hello"))
+    let .Degraded { code: ccode, .. } = from_cache else { fail Invalid {} }
+    assert ccode == "incompatible"
+
+    // Clearing the cache forces discovery, which now fails dialing the missing socket as unavailable.
+    c.clear_cached_capabilities()
+    assert c.cached_capabilities() is .None
+    let after_clear = c.prime_for_turn(TurnPrimeRequest.for_text("hello"))
+    let .Degraded { code: acode, .. } = after_clear else { fail Invalid {} }
+    assert acode == "unavailable"
+  }
+}
+
+test "capability caching avoids repeated /v1/capabilities round-trips against a live peer and prime_for_turn counts items" {
+  provide { std.os.Libc, std.sys.SystemProcess } {
+    let sock_path = "/tmp/ml15live-${std.perf.now_ns()}.sock"
+    let script = "import json, os, socket, sys\n"
+    script.push("p = sys.argv[1]\n")
+    script.push("if os.path.exists(p): os.unlink(p)\n")
+    script.push("s = socket.socket(socket.AF_UNIX)\n")
+    script.push("s.bind(p); os.chmod(p, 0o600); s.listen(8); s.settimeout(5)\n")
+    script.push("sys.stdout.write('READY\\n'); sys.stdout.flush()\n")
+    script.push("caps_n = 0; reqs = 0\n")
+    script.push("def send(c, body):\n")
+    script.push("  b = body.encode()\n")
+    script.push("  c.sendall(f'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: {len(b)}\\r\\n\\r\\n'.encode() + b)\n")
+    script.push("caps = json.dumps({'protocol':'0.1','priming':'0.6-draft','server':{'name':'mock','version':'1'},'calls':['prime','list']})\n")
+    script.push("src = {'mind':{'kind':'agent','id':None,'name':'scout'},'recorded_at':'t','source_type':'inferred','source_trust':'medium','written_by':'agent','author':None}\n")
+    script.push("it1 = {'id':'01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e91','ref':'r1','content':'s1','tokens':5,'source':src,'why':'standing','kind':'fact','valid_to':None,'overdue':False,'change':None}\n")
+    script.push("it2 = {'id':'01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e92','ref':'r2','content':'c1','tokens':5,'source':src,'why':'cued','kind':'fact','valid_to':None,'overdue':False,'change':None}\n")
+    script.push("it3 = {'id':'01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e93','ref':'r3','content':'c2','tokens':5,'source':src,'why':'cued','kind':'fact','valid_to':None,'overdue':False,'change':None}\n")
+    script.push("prime_res = json.dumps({'standing':{'hash':'h1','unchanged':False,'text':'standing-block','items':[it1]},'cued':{'text':'cued-block','items':[it2,it3]},'recent':{'text':'','items':[]},'decision_id':'01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e99','left_out':{'standing':1,'cued':2,'recent':0},'token_estimate':'approx','context_hash':'ctx1','policy_version':'1'})\n")
+    script.push("ws_res = json.dumps({'agent':'scout','goals':['ship']})\n")
+    script.push("for _ in range(4):\n")
+    script.push("  c, _ = s.accept(); c.settimeout(3)\n")
+    script.push("  raw = b''\n")
+    script.push("  while b'\\r\\n\\r\\n' not in raw: raw += c.recv(4096)\n")
+    script.push("  head = raw.split(b'\\r\\n', 1)[0].decode()\n")
+    script.push("  reqs += 1\n")
+    script.push("  if head.startswith('GET /v1/capabilities '): caps_n += 1; send(c, caps)\n")
+    script.push("  elif head.startswith('POST /v1/prime '): send(c, prime_res)\n")
+    script.push("  elif head.startswith('GET /v1/working-self '): send(c, ws_res)\n")
+    script.push("  c.close()\n")
+    script.push("s.close(); os.unlink(p)\n")
+    script.push("sys.stdout.write(f'CAPS={caps_n} REQS={reqs}\\n'); sys.stdout.flush()\n")
+
+    let cmd = std.sys.Command {
+      program: "python3",
+      args: ["-c", script, sock_path.clone()],
+      cwd: "",
+      stdout: .Capture,
+      stderr: .Capture,
+      timeout_ns: 0,
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer {
+      child.abort()
+    }
+    // Wait for READY\n from mock server
+    let ready_buf = std.bytes.Bytes.new()
+    let n_ready = child.read_stdout_within(mut ready_buf, 3_000_000_000)?
+    assert n_ready >= 5
+
+    let c = connect(sock_path, "scout")?.with_timeout(1500)
+    // Call 1: prime_for_turn (1 discovery + 1 prime = 2 requests)
+    let first = c.prime_for_turn(TurnPrimeRequest {
+      text: "hello",
+      audience_id: .Some("team"),
+      timeout_ms: 1500,
+    })
+    let .Primed { standing_text, standing_hash, standing_unchanged, cued_text, item_count, left_out_standing, left_out_cued, decision_id, context_hash, .. } = first else {
+      fail Invalid {}
+    }
+    assert standing_text == "standing-block" && standing_hash == "h1" && !standing_unchanged
+    assert cued_text == "cued-block" && item_count == 3
+    assert left_out_standing == 1 && left_out_cued == 2
+    assert decision_id == "01938a6e-7c2b-7f3d-9e41-2a5b6c7d8e99" && context_hash == "ctx1"
+
+    // Call 2: working_self (reuses cached capabilities -> 1 request, total 3)
+    let ws = c.working_self()?
+    assert ws.agent == "scout" && ws.goals.len() == 1 && ws.goals[0] == "ship"
+
+    // Call 3: second prime_for_turn (reuses cached capabilities -> 1 request, total 4)
+    let second = c.prime_for_turn(TurnPrimeRequest.for_text("follow-up"))
+    assert second is .Primed { item_count: 3, .. }
+
+    // Read summary from mock server
+    let summary_bytes = std.bytes.Bytes.new()
+    loop {
+      let chunk = std.bytes.Bytes.new()
+      let n = child.read_stdout_within(mut chunk, 3_000_000_000)?
+      if n == 0 { break }
+      summary_bytes.push_bytes(chunk.view_of())
+    }
+    let summary = summary_bytes.to_str()?
+    assert summary.contains("CAPS=1 REQS=4")
+  }
 }

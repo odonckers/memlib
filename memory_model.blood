@@ -44,15 +44,15 @@ fn supersede_body(input: SupersedeRequest) -> str {
 }
 
 /// Replace a memory and record why it changed.
-pub fn Client.supersede(c: Client, id: std.Uuid, content: str, reason: str) -> Superseded
-    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+pub fn Client.supersede(mut c: Client, id: std.Uuid, content: str, reason: str) -> Superseded
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   c.supersede_with(id, SupersedeRequest { content: content.clone(), reason: reason.clone() })?
 }
 
 /// Replace a memory, optionally changing its kind or trigger. Omit trigger to inherit it.
-pub fn Client.supersede_with(c: Client, id: std.Uuid, input: SupersedeRequest) -> Superseded
-    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  let reply = request<Superseded>(c, "POST", "/v1/memories/${id.text()}/supersede", supersede_body(input), 201)?
+pub fn Client.supersede_with(mut c: Client, id: std.Uuid, input: SupersedeRequest) -> Superseded
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let reply = request<Superseded>(mut c, "POST", "/v1/memories/${id.text()}/supersede", supersede_body(input), 201)?
   let _ = std.Uuid.parse(reply.id)?
   let _ = std.Uuid.parse(reply.superseded_id)?
   let _ = std.Uuid.parse(reply.change_note_id)?
@@ -62,19 +62,19 @@ pub fn Client.supersede_with(c: Client, id: std.Uuid, input: SupersedeRequest) -
 }
 
 /// Report a use outcome and return the updated memory.
-pub fn Client.record_use(c: Client, id: std.Uuid, outcome: str) -> Memory
-    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+pub fn Client.record_use(mut c: Client, id: std.Uuid, outcome: str) -> Memory
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   let body = std.json.encode(UseRequest { outcome: outcome.clone() })
-  let record = request<Memory>(c, "POST", "/v1/memories/${id.text()}/use", body, 200)?
+  let record = request<Memory>(mut c, "POST", "/v1/memories/${id.text()}/use", body, 200)?
   if record.id != id.text() || record.mind != c.agent { fail Invalid {} }
   record
 }
 
 /// Ask memd which memories fire for the situation.
-pub fn Client.triggers(c: Client, situation: str) -> TriggerResult
-    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+pub fn Client.triggers(mut c: Client, situation: str) -> TriggerResult
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   let body = std.json.encode(TriggerRequest { situation: situation.clone() })
-  let reply = request<TriggerResult>(c, "POST", "/v1/triggers", body, 200)?
+  let reply = request<TriggerResult>(mut c, "POST", "/v1/triggers", body, 200)?
   for record in reply.fired {
     if record.mind != c.agent { fail Invalid {} }
   }
@@ -82,16 +82,24 @@ pub fn Client.triggers(c: Client, situation: str) -> TriggerResult
 }
 
 /// Run the server's maintenance pass for this mind.
-pub fn Client.dream(c: Client) -> DreamResult
-    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
-  request<DreamResult>(c, "POST", "/v1/dream", std.json.encode(DreamRequest {}), 200)?
+pub fn Client.dream(mut c: Client) -> DreamResult
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  request<DreamResult>(mut c, "POST", "/v1/dream", std.json.encode(DreamRequest {}), 200)?
+}
+
+/// Read the current working-self goals for this agent.
+pub fn Client.working_self(mut c: Client) -> WorkingSelf
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+  let reply = request<WorkingSelf>(mut c, "GET", "/v1/working-self", "", 200)?
+  if reply.agent != c.agent { fail Invalid {} }
+  reply
 }
 
 /// Replace the current working-self goals for this agent.
-pub fn Client.set_working_self(c: Client, goals: Vec<str>) -> WorkingSelf
-    needs { std.os.Libc } fails { Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
+pub fn Client.set_working_self(mut c: Client, goals: Vec<str>) -> WorkingSelf
+    needs { std.os.Libc } fails { Timeout, Invalid, Rejection, std.os.Errno, std.json.Bad, std.Malformed } {
   let body = std.json.encode(GoalsRequest { goals: goals.clone() })
-  let reply = request<WorkingSelf>(c, "POST", "/v1/working-self", body, 200)?
+  let reply = request<WorkingSelf>(mut c, "POST", "/v1/working-self", body, 200)?
   if reply.agent != c.agent { fail Invalid {} }
   reply
 }
